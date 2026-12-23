@@ -11,8 +11,8 @@
  */
 
 #pragma once
-#ifndef __DISPLAY_H__
-#define __DISPLAY_H__
+#ifndef __SOLARTIMER_DISPLAY_H__
+#define __SOLARTIMER_DISPLAY_H__
 
 #include <Wire.h>
 
@@ -36,4 +36,4 @@ uint8_t getActiveScreen();
 void display(const DateTime& nowUtc);
 
 
-#endif // __DISPLAY_H__
+#endif // __SOLARTIMER_DISPLAY_H__

@@ -11,8 +11,8 @@
  */
 
 #pragma once
-#ifndef __CONFIG_H__
-#define __CONFIG_H__
+#ifndef __SOLARTIMER_CONFIG_H__
+#define __SOLARTIMER_CONFIG_H__
 
 
 struct Config_s
@@ -64,4 +64,4 @@ extern Config_s config;
 int testEeprom();
 
 
-#endif // __CONFIG_H__
+#endif // __SOLARTIMER_CONFIG_H__

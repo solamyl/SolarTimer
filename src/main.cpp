@@ -27,6 +27,9 @@
 
 /**** GLOBALS ****/
 
+// version string
+const char * appVersion = "SolarTimer v1.2.1";
+
 // The TinyGPSPlus object
 TinyGPSPlus gps;
 // The serial connection to the GPS device
@@ -194,7 +197,7 @@ t2=millis();Serial.print("display(): ");Serial.println(t2-t1);
 // message is split into pieces for better sharing of parts of the messages
 // one space is inserted between the strings
 // last string must be empty "\0"
-void debugPrint(const char * str[], bool newLine=true)
+void debugPrint(const char * str[], bool newLine/*=true*/)
 {
     int i = 0;
     while (str[i][0] != '\0') {

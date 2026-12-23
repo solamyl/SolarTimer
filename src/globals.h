@@ -11,8 +11,8 @@
  */
 
 #pragma once
-#ifndef __GLOBALS_H__
-#define __GLOBALS_H__
+#ifndef __SOLARTIMER_GLOBALS_H__
+#define __SOLARTIMER_GLOBALS_H__
 
 
 #include <TinyGPSPlus.h>
@@ -26,12 +26,10 @@
 //#include "config.h"
 
 
-// *** SolarTimer.ino ***
+// *** main.cpp ***
 // version info string
 extern const char * appVersion;
 
-
-// *** main.cpp ***
 // The TinyGPSPlus object
 extern TinyGPSPlus gps;
 
@@ -90,7 +88,7 @@ int gpsSync(const DateTime& nowUtc);
 // calc all the dates
 // inputs: force - recalc even if it was recalculated shortly
 // returns: 0=OK, -1=err/problem, +1=not necessary
-int calculateSwitchTimes(const DateTime& nowUtc, bool force = false);
+int calculateSwitchTimes(const DateTime& nowUtc, bool force=false);
 // test if GPS is responding
 // return: 0=OK, -1=error
 int testGps();
@@ -148,4 +146,4 @@ long timeToSwitchOn(const DateTime& nowUtc);
 long timeToSwitchOff(const DateTime& nowUtc);
 
 
-#endif // __GLOBALS_H__
+#endif // __SOLARTIMER_GLOBALS_H__

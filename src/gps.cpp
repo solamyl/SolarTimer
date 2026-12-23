@@ -405,7 +405,7 @@ int gpsSync(const DateTime& nowUtc)
 // calc all the dates
 // inputs: force - recalc even if it was recalculated shortly
 // returns: 0=OK, -1=err/problem, +1=not necessary
-int calculateSwitchTimes(const DateTime& nowUtc, bool force = false)
+int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
 {
     // utc time
     //DateTime nowUtc = rtcCurrentTime();

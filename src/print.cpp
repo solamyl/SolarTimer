@@ -21,7 +21,7 @@
 // value - a number to print
 // reserve - how many places to reserve for right-aligning the number
 // returns: length of the output string stored in buf
-int printInt(char * buf, int value, bool forceSign=false, int8_t reserve=0, bool trailingZero=true)
+int printInt(char * buf, int value, bool forceSign/*=false*/, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     bool neg = value < 0;
     if (neg)
@@ -63,7 +63,7 @@ int printInt(char * buf, int value, bool forceSign=false, int8_t reserve=0, bool
 // precision - how many decimal places
 // reserve - how many places to reserve for right-aligning the number
 // returns: length of the output string stored in buf
-int printFloat(char * buf, float value, int8_t precision=1, bool forceSign=false, int8_t reserve=0, bool trailingZero=true)
+int printFloat(char * buf, float value, int8_t precision/*=1*/, bool forceSign/*=false*/, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     // check for exceptional values
     if (isnan(value))
@@ -132,7 +132,7 @@ int printFloat(char * buf, float value, int8_t precision=1, bool forceSign=false
 
 // copy string into char buf
 // returns: length of the output string stored in buf
-int printString(char * buf, const char * value, int8_t reserve=0, bool trailingZero=true)
+int printString(char * buf, const char * value, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     int i = 0;
     while (value[i] != '\0')
@@ -161,7 +161,7 @@ int printString(char * buf, const char * value, int8_t reserve=0, bool trailingZ
 #if 0
 // print delay (millis) in form from msec to days
 // returns: length of the output string stored in buf
-int printDelay(char * buf, unsigned long value, int8_t reserve=0, bool trailingZero=true)
+int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     uint16_t d = value / 86400000ul;
     uint8_t h = (value / 3600000ul) % 24;
@@ -215,7 +215,7 @@ int printDelay(char * buf, unsigned long value, int8_t reserve=0, bool trailingZ
 
 // print delay (secs) in form from secs to days
 // returns: length of the output string stored in buf
-int printDelay(char * buf, unsigned long value, int8_t reserve=0, bool trailingZero=true)
+int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     uint16_t d = (value / 86400ul);
     uint8_t h = (value / 3600ul) % 24;
@@ -265,7 +265,7 @@ int printDelay(char * buf, unsigned long value, int8_t reserve=0, bool trailingZ
 // print date in the form dd.mm.yyyy
 // precision - 1=dd., 2=dd.mm., 3=dd.mm.yyyy
 // returns: number of bytes produced (always 10)
-int printDate(char * buf, const DateTime& date, int8_t precision=3, bool trailingZero=true)
+int printDate(char * buf, const DateTime& date, int8_t precision/*=3*/, bool trailingZero/*=true*/)
 {
     int j = 0;
 
@@ -298,7 +298,7 @@ int printDate(char * buf, const DateTime& date, int8_t precision=3, bool trailin
 // print time in the form of hh:mm:ss
 // precision - 1=hh, 2=hh:mm, 3=hh:mm:ss
 // returns: length of the output string stored in buf
-int printTime(char * buf, const DateTime& time, int8_t precision=3, bool trailingZero=true)
+int printTime(char * buf, const DateTime& time, int8_t precision/*=3*/, bool trailingZero/*=true*/)
 {
     int j = 0;
 
@@ -327,7 +327,7 @@ int printTime(char * buf, const DateTime& time, int8_t precision=3, bool trailin
 
 
 // print date and time in form of dd.mm.yyyy hh:mm:ss
-int printDateTime(char * buf, const DateTime& dateTime, int8_t precision=3, bool trailingZero=true)
+int printDateTime(char * buf, const DateTime& dateTime, int8_t precision/*=3*/, bool trailingZero/*=true*/)
 {
     int j = printDate(buf, dateTime, 3, false);
     buf[j++] = ' ';
