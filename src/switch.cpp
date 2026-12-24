@@ -96,31 +96,20 @@ void checkSwitch(const DateTime& nowUtc)
 }
 
 
-// return number of seconds to the nearest switch-ON, negative value=already was switched
-long timeToSwitchOn(const DateTime& nowUtc)
+// return number of seconds to the nearest switch to the given state
+// state = true for switch-ON, false for switch-OFF
+// a negative value on return = already was switched
+long timeToSwitch(const DateTime& nowUtc, bool state)
 {
-    if (currentSwitchState == true)
-        return -1; //already switched on
-    if (newSwitchState == true && currentSwitchState == false) {
+    if (currentSwitchState == state)
+        return -1; //already switched to the desired state
+    if (newSwitchState == state && currentSwitchState != state) {
         // the new state is awaited
         long diff = (millis() - switchDelayStartTS) / 1000ul;
         return config.switchTimeDelay - diff;
     }
-    long diff = (switchOnTimeUtc - nowUtc).totalseconds() + config.switchTimeDelay;
+    long diff = ((state ? switchOnTimeUtc : switchOffTimeUtc) - nowUtc).totalseconds() + config.switchTimeDelay;
     return diff;
 }
 
 
-// return number of seconds to the nearest switch-OFF, negative value=already was switched
-long timeToSwitchOff(const DateTime& nowUtc)
-{
-    if (currentSwitchState == false)
-        return -1; //already switched off
-    if (newSwitchState == false && currentSwitchState == true) {
-        // the new state is awaited
-        long diff = (millis() - switchDelayStartTS) / 1000ul;
-        return config.switchTimeDelay - diff;
-    }
-    long diff = (switchOffTimeUtc - nowUtc).totalseconds() + config.switchTimeDelay;
-    return diff;
-}

@@ -140,10 +140,11 @@ int printDateTime(char * buf, const DateTime& datetime, int8_t precision=3, bool
 void initSwitch();
 // check switch status
 void checkSwitch(const DateTime& nowUtc);
-// return number of seconds to the nearest switch-ON, negative value=already was switched
-long timeToSwitchOn(const DateTime& nowUtc);
-// return number of seconds to the nearest switch-OFF, negative value=already was switched
-long timeToSwitchOff(const DateTime& nowUtc);
+
+// return number of seconds to the nearest switch to the given state
+// state = true for switch-ON, false for switch-OFF
+// a negative value on return = already was switched
+long timeToSwitch(const DateTime& nowUtc, bool state);
 
 
 #endif // __SOLARTIMER_GLOBALS_H__

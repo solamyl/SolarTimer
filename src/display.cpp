@@ -74,13 +74,13 @@ uint8_t getActiveScreen()
 bool switchExpectedSoon(const DateTime& nowUtc)
 {
     int8_t isComming = 0; //0=none, 1=ON, 2=OFF
-    long diff = timeToSwitchOn(nowUtc);
+    long diff = timeToSwitch(nowUtc, true);
     if (diff >= 0 && diff <= 300) {
         // switch ON is comming
         isComming = 1;
     }
     else {
-        diff = timeToSwitchOff(nowUtc);
+        diff = timeToSwitch(nowUtc, false);
         if (diff >= 0 && diff <= 300) {
             // switch OFF is comming
             isComming = 2;
