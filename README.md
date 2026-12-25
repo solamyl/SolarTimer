@@ -105,12 +105,12 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash is 96.5 % full, the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full (88.3 % after `-mcall-prologues` + no UTF-8, 2026-12-25), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
 6. [Watchdog & diagnostics](#5-watchdog--diagnostics) — last resort + find out *where* it hung.
-7. [Possible features](#6-possible-features) — compile-time feature switches (SWITCH_DELAY −508 B, LCD_UTF8 −604 B), separate ON/OFF sun altitude, label fix.
+7. [Possible features](#6-possible-features) — compile-time feature switches (SWITCH_DELAY −508 B, FEATURE_LCD_UTF8 done −1538 B), separate ON/OFF sun altitude, label fix.
 
 ---
 
@@ -169,14 +169,25 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
 
 #### 2b. Code de-duplication (code review 2026-12-24; items 1–6 est. 1.8–2.7 KB flash in total)
-- [ ] **LCD output without the UTF-8 machinery** (est. 450–550 B): 18× `lcd.println(buf)` in `display.cpp` go
-      through `LCDI2C_UTF8::println` (UTF-8 decoding, word wrap) although all lines are ASCII padded to 20 chars
-      → helpers in `display.cpp`: `lcdHome()` (row = 0) and `lcdLine(buf)` = `lcd.LCDI2C::setCursor(0, row++)`
-      + 20× `lcd.LCDI2C::write(c)` (pad with spaces after the string end). Replace 4× `lcd.home()` and
-      18× `lcd.println(buf)`. Notes: `Print::write(buf, len)` is hidden in `LCDI2C` → write per char;
+- [x] **LCD output without the UTF-8 machinery** (done 2026-12-25, switch `FEATURE_LCD_UTF8` in `globals.h`,
+      off by default): 18× `lcd.println(buf)` in `display.cpp` went through `LCDI2C_UTF8::println`
+      (UTF-8 decoding, word wrap) although all lines are ASCII padded to 20 chars
+      → helpers in `display.cpp`: `lcdHome()` (row = 0) and `lcdLine(buf)` = `lcd.setCursor(0, row++)`
+      + 20× `lcd.write(c)` (pad with spaces after the string end); replaced 4× `lcd.home()` and
+      18× `lcd.println(buf)`. Without the feature `lcd` is the plain `LCDI2C` base class (typedef `LcdDisplay`):
+      with `LCDI2C_Generic` the vtable still links `LCDI2C_UTF8::getCharacter` (522 B), `nextWordLength`
+      (138 B) and `GenericROMLetters` (48 B) even if they are never called.
+      Notes: `Print::write(buf, len)` is hidden in `LCDI2C` → write per char;
       set the cursor for every row (20×4 rows are not consecutive in DDRAM); display texts must stay ASCII.
-      **Measured 2026-12-24** (prototype in a temp copy): −604 B flash, +1 B RAM; no `LCDI2C_UTF8::print*` left.
-      Test all screens on the real display before deploying.
+      **Measured 2026-12-25** (with `-mcall-prologues`):
+
+      | Variant | Flash | RAM |
+      |---|---|---|
+      | `FEATURE_LCD_UTF8` on (= previous code) | 28666 B | 1645 B |
+      | off, `lcd` still `LCDI2C_Generic` | 28168 B (−498 B) | 1646 B |
+      | **off, `lcd` = `LCDI2C`** (default) | **27128 B (−1538 B)** | **1627 B (−18 B)** |
+
+      - [ ] Test all screens on the real display before deploying.
 - [ ] **One number formatter** (est. 500–700 B): `print.cpp` `printInt`/`printFloat`/`printString`/`printDelay`
       repeat the same pad/copy/terminate tail; `printFloat` (496 B) uses float digit loop but only 1 or 4 decimals
       are needed → integer `printFixed(buf, long v, decimals, sign, reserve, …)`; sun altitude straight from
@@ -382,19 +393,11 @@ an Arduino pin with a P-MOSFET).
         Keep `config.switchTimeDelay` in `Config_s` → EEPROM layout unchanged, no config reset.
         Without the delay, the front panel label shouldn't show the ZPOŽDĚNÍ line.
       - `SEPARATE_OFF_ALTITUDE` — the separate switch-OFF sun altitude below, if implemented.
-      - `LCD_UTF8` — UTF-8 output via the library's `lcd.println()` (needed only for texts with diacritics).
-        Without it the raw ASCII output from section 2b is used (**measured −604 B flash**). Only the two
-        helpers in `display.cpp` change, the rest of the code calls `lcdHome()` / `lcdLine(buf)` either way:
-        ```cpp
-        #ifdef LCD_UTF8
-          static void lcdHome() { lcd.home(); }
-          static void lcdLine(const char * buf) { lcd.println(buf); }   // UTF-8 decode + line handling
-        #else
-          static uint8_t lcdRow = 0;
-          static void lcdHome() { lcdRow = 0; }
-          static void lcdLine(const char * buf) { /* LCDI2C::setCursor + 20× LCDI2C::write, see 2b */ }
-        #endif
-        ```
+      - [x] `FEATURE_LCD_UTF8` — **done 2026-12-25**, `#define` at the top of `globals.h` (commented out = off).
+        On: `lcd` is `LCDI2C_Generic` and lines go through the library's `lcd.println()` (UTF-8 decoding,
+        needed only for texts with diacritics). Off: `lcd` is the plain `LCDI2C` and the raw ASCII output
+        from section 2b is used (**measured −1538 B flash, −18 B RAM**). Only the two helpers `lcdHome()` /
+        `lcdLine(buf)` in `display.cpp` and the `LcdDisplay` typedef in `globals.h` depend on the switch.
         Note: diacritics also need a suitable language class of LCDI2C_Multilingual (LCDI2C_Generic is ASCII
         + basic symbols only) and custom characters on the HD44780 — more flash; not needed today.
       - Selected per installation in `platformio.ini`, e.g.

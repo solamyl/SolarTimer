@@ -15,6 +15,19 @@
 #define __SOLARTIMER_GLOBALS_H__
 
 
+// ======== compile-time features ========
+// Comment out / uncomment to leave a feature out of the build or put it in.
+// (Can also be set from platformio.ini: build_flags = -D FEATURE_...)
+
+// FEATURE_LCD_UTF8 - LCD output through the UTF-8 machinery of the LCDI2C_Multilingual library
+//   ON:  lcd is LCDI2C_Generic, lines go through lcd.println() (UTF-8 decoding, word wrap).
+//        Needed only for display texts with diacritics (+ a matching language class of the library).
+//   OFF: lcd is the plain LCDI2C base class, lines are written as raw ASCII bytes
+//        (setCursor + write per char). Saves ~600 B flash.
+//        All display texts must be plain ASCII (no diacritics), lines are max 20 chars.
+//#define FEATURE_LCD_UTF8
+
+
 #include <TinyGPSPlus.h>
 #include <uRTCLib.h>
 #include <at24c32.h>
@@ -39,8 +52,13 @@ extern uRTCLib rtc;
 // eeprom memory 4096 bytes
 extern AT24C32 eeprom;
 
-// lcd display
-extern LCDI2C_Generic lcd;
+// lcd display (class depends on FEATURE_LCD_UTF8)
+#ifdef FEATURE_LCD_UTF8
+typedef LCDI2C_Generic LcdDisplay;
+#else
+typedef LCDI2C LcdDisplay;
+#endif
+extern LcdDisplay lcd;
 
 // buttons
 extern Button buttonSelect;

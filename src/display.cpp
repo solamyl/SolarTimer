@@ -54,6 +54,49 @@ void fillUpToN(char * buf, uint8_t n)
 }
 
 
+// LCD line output (see FEATURE_LCD_UTF8 in globals.h)
+// lcdHome() = start drawing at the first row, lcdLine(buf) = print one line and move to the next row
+#ifdef FEATURE_LCD_UTF8
+
+static void lcdHome()
+{
+    lcd.home();
+}
+
+static void lcdLine(const char * buf)
+{
+    lcd.println(buf); // UTF-8 decoding + line handling by the library
+}
+
+#else
+
+// row for the next lcdLine()
+static uint8_t lcdRow = 0;
+
+static void lcdHome()
+{
+    lcdRow = 0;
+}
+
+// write raw ASCII bytes, always the whole line of 20 chars (pad with spaces after the string end)
+// cursor is set for every row - rows of 20x4 display are not consecutive in the display memory
+static void lcdLine(const char * buf)
+{
+    lcd.setCursor(0, lcdRow);
+    for (uint8_t i = 0; i < 20; ++i) {
+        char c = *buf;
+        if (c != '\0')
+            ++buf;
+        else
+            c = ' ';
+        lcd.write(c);
+    }
+    lcdRow = (lcdRow + 1) & 3; // 4 rows
+}
+
+#endif
+
+
 // cycle between screens or values
 void nextScreen()
 {
@@ -97,7 +140,7 @@ bool switchExpectedSoon(const DateTime& nowUtc)
         printInt(buf + 12, diff, false, 4, false);
         printString(buf + 17, "sec", 0, false);
 
-        lcd.println(buf);
+        lcdLine(buf);
 
         backlightTS = millis(); //light up display
         return true; //comming soon msg printed
@@ -112,7 +155,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
     //lcd.setCursor(0, 0);
-    lcd.home();
+    lcdHome();
 
     // ========= LINE 1 - local date/time
     DateTime nowLocal = localDateTime(nowUtc);
@@ -126,7 +169,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
         printDate(buf, nowLocal, 3, false);
         printTime(buf + 12, nowLocal, 3, false);
 
-        lcd.println(buf);
+        lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
     if (!refreshScreen)
@@ -148,7 +191,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
         printInt(buf + 9, config.switchTimeDelay, false, 7, false);
         printString(buf + 17, "sec", 0, false);
     }
-    lcd.println(buf);
+    lcdLine(buf);
 
     // ========= LINE 3 - zapad
     buf[0] = '\0';
@@ -159,7 +202,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     buf[14] = '-';
     printTime(buf + 15, sunriseTimeLocal, 2, false);
 
-    lcd.println(buf);
+    lcdLine(buf);
 
     // ========= LINE 4 - sviceni
     buf[0] = '\0';
@@ -170,7 +213,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     buf[14] = '-';
     printTime(buf + 15, switchOffTimeLocal, 2, false);
 
-    lcd.println(buf);
+    lcdLine(buf);
 }
 
 
@@ -179,7 +222,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
 void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
-    lcd.home();
+    lcdHome();
 
     // ========= LINE 1 - GPS signal quality
     char buf[32];
@@ -199,7 +242,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
         printInt(buf + 9, gps.satellites.value(), false, 2, false);
         printString(buf + 12, "satelitu", 0, false);
 
-        lcd.println(buf);
+        lcdLine(buf);
     }
 
     // ========= LINE 2 - current position
@@ -212,7 +255,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     printFloat(buf + 13, gps.location.lng(), 4, false, 7, false);
     
     fillUpToN(buf, 20); //for sure
-    lcd.println(buf);
+    lcdLine(buf);
 
     // když není potřeba refreshovat vše, ukonči
     if (!refreshScreen)
@@ -228,7 +271,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     printFloat(buf + 13, config.longitude, 4, false, 7, false);
     
     fillUpToN(buf, 20); //for sure
-    lcd.println(buf);
+    lcdLine(buf);
 
     // ========= LINE 4 - rtc sync
     buf[0] = '\0';
@@ -241,7 +284,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
         printString(buf + 18, "--", 0, false);
     
     fillUpToN(buf, 20); //for sure
-    lcd.println(buf);
+    lcdLine(buf);
 }
 
 
@@ -250,7 +293,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
 void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
-    lcd.home();
+    lcdHome();
 
     char buf[32];
     if (!switchExpectedSoon(nowUtc)) {
@@ -259,7 +302,7 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
         fillUpToN(buf, 20);
         printString(buf, "GPS pozice/cas", 0, false);
         printString(buf + 16, testGps() ? "FAIL" : "OK", 4, false);
-        lcd.println(buf);
+        lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
     if (!refreshScreen)
@@ -269,20 +312,20 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
     fillUpToN(buf, 20);
     printString(buf, "RTC hodinky", 0, false);
     printString(buf + 16, testRtc() ? "FAIL" : "OK", 4, false);
-    lcd.println(buf);
+    lcdLine(buf);
 
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "EEPROM config", 0, false);
     printString(buf + 16, testEeprom() ? "FAIL" : "OK", 4, false);
-    lcd.println(buf);
+    lcdLine(buf);
 
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "doba behu", 0, false);
     printDelay(buf + 12, uptimeSecs, 8, false);
     fillUpToN(buf, 20); //for sure
-    lcd.println(buf);
+    lcdLine(buf);
 }
 
 
@@ -291,7 +334,7 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
 void versionInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
-    lcd.home();
+    lcdHome();
 
     char buf[32];
     if (!switchExpectedSoon(nowUtc)) {
@@ -300,7 +343,7 @@ void versionInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
         fillUpToN(buf, 20);
         printString(buf, appVersion, 0, false);
         fillUpToN(buf, 20); //for sure
-        lcd.println(buf);
+        lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
     if (!refreshScreen)
@@ -310,25 +353,25 @@ void versionInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "build: " __DATE__, 0, false);
-    lcd.println(buf);
+    lcdLine(buf);
 #else
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "build", 0, false);
     printString(buf + 9, __DATE__, 11, false);
     fillUpToN(buf, 20); //for sure
-    lcd.println(buf);
+    lcdLine(buf);
 #endif
 
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "solamyl@seznam.cz", 0, false);
-    lcd.println(buf);
+    lcdLine(buf);
 
     buf[0] = '\0';
     fillUpToN(buf, 20);
     printString(buf, "github.com/solamyl/", 0, false);
-    lcd.println(buf);
+    lcdLine(buf);
 }
 
 
