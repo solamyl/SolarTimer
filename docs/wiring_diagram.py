@@ -1,6 +1,10 @@
 import sys
 
-W, H = 1600, 1060
+# drawing extent (content coords) 18..1616 x 95..941 -> uniform 40 px margin
+MARGIN = 40
+SIDE = 20   # side labels "230 V~ mains" / "street lighting circuit" may reach into the margin
+OX, OY = SIDE - 18, MARGIN - 95
+W, H = (1616 - 18) + 2 * SIDE, (941 - 95) + 2 * MARGIN
 out = []
 INK = "#1a1a1a"
 FILL = "#f4f6f8"
@@ -86,12 +90,15 @@ def netlabel(x, y, label, direction="L", color=INK):
     text(tx, y + 5, label, 13, "middle", "bold", color)
 
 
-def resistor_v(x, y1, y2, label):
+def resistor_v(x, y1, y2, label, left=False, ly=None):
     m = (y1 + y2) / 2
     line([(x, y1), (x, m - 24)])
     line([(x, m + 24), (x, y2)])
     a(f'<rect x="{x - 9}" y="{m - 24}" width="18" height="48" fill="white" stroke="{INK}" stroke-width="2.2"/>')
-    text(x + 16, m - 4, label, 14, "start", "bold")
+    if left:
+        text(x - 16, m - 4 if ly is None else ly, label, 14, "end", "bold")
+    else:
+        text(x + 16, m - 4, label, 14, "start", "bold")
 
 
 def button(x1, y, x2, label):
@@ -137,15 +144,16 @@ def antenna(x, y):
 a(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
   f'font-family="Segoe UI, Helvetica, Arial, sans-serif">')
 a(f'<rect width="{W}" height="{H}" fill="white"/>')
+a(f'<g transform="translate({OX},{OY})">')
 
 # ---------------- Arduino Nano ----------------
-NX, NY, NW, NH = 600, 150, 260, 600
+NX, NY, NW, NH = 670, 190, 260, 560
 box(NX, NY, NW, NH, "U1  ARDUINO NANO", "ATmega328P, 5 V")
 left = {"SDA": 260, "SCL": 310, "5V": 400, "3V3": 470, "GND": 540, "VIN": 620}
 lbl_left = {"SDA": "A4 / SDA", "SCL": "A5 / SCL", "5V": "5V", "3V3": "3V3", "GND": "GND", "VIN": "VIN"}
 for k, y in left.items():
     pin(NX, y, "L", lbl_left[k])
-right = {"D12": 230, "D9": 360, "D8": 410, "D7": 460, "D4": 590, "D3": 640, "GND": 700}
+right = {"D12": 270, "D9": 360, "D8": 410, "D7": 460, "D4": 590, "D3": 640, "GND": 700}
 lbl_right = {"D4": "D4 (SoftSerial RX)", "D3": "D3 (SoftSerial TX)"}
 for k, y in right.items():
     pin(NX + NW, y, "R", lbl_right.get(k, k))
@@ -160,56 +168,64 @@ text(PL - 12, left["5V"] + 5, "n.c. *", 13, "end", italic=True, color="#555")
 line([(PL, left["3V3"]), (PL - 20, left["3V3"])])
 netlabel(PL - 20, left["3V3"], "3V3")
 # GND
-line([(PL, left["GND"]), (PL - 20, left["GND"])])
-gnd(PL - 20, left["GND"])
+line([(PL, left["GND"]), (PL - 25, left["GND"])])
+gnd(PL - 25, left["GND"])
 # right GND
-line([(PR, right["GND"]), (PR + 20, right["GND"])])
-gnd(PR + 20, right["GND"])
+line([(PR, right["GND"]), (PR + 25, right["GND"])])
+gnd(PR + 25, right["GND"])
 
 # ---------------- I2C bus ----------------
-SDA_X, SCL_X = 490, 450
+SDA_X, SCL_X = 525, 495
 # LCD
-DX, DY, DW, DH = 120, 140, 220, 170
+DX, DY, DW, DH = 120, 165, 220, 170
 box(DX, DY, DW, DH, "LCD 20×4 (2004A)", "I²C address 0x27")
-lcd = {"VCC": 175, "GND": 205, "SDA": 245, "SCL": 275}
+lcd = {"VCC": 200, "GND": 230, "SDA": 270, "SCL": 300}   # SDA/SCL centred between A4 (260) and A5 (310)
 for k, y in lcd.items():
     pin(DX + DW, y, "R", k)
 DP = DX + DW + 30
 vcc(DP + 25, lcd["VCC"])
 line([(DP, lcd["VCC"]), (DP + 25, lcd["VCC"])])
-line([(DP, lcd["GND"]), (DP + 60, lcd["GND"])])
-gnd(DP + 60, lcd["GND"])
+line([(DP, lcd["GND"]), (DP + 25, lcd["GND"])])
+gnd(DP + 25, lcd["GND"])
 # RTC
-RX_, RY, RW, RH = 120, 400, 220, 160
-box(RX_, RY, RW, RH, "RTC DS3231", "I²C address 0x68")
-rtc = {"VCC": 425, "GND": 455, "SCL": 495, "SDA": 525}
+RX_, RY, RW, RH = 120, 425, 220, 160
+box(RX_, RY, RW, RH, "RTC DS3231 + AT24C32", "I²C 0x68 (RTC), 0x57 (EEPROM)")
+rtc = {"VCC": 450, "GND": 480, "SDA": 520, "SCL": 550}   # same order as LCD
 for k, y in rtc.items():
     pin(RX_ + RW, y, "R", k)
 RP = RX_ + RW + 30
 line([(RP, rtc["VCC"]), (RP + 25, rtc["VCC"])])
 vcc(RP + 25, rtc["VCC"])
-line([(RP, rtc["GND"]), (RP + 60, rtc["GND"])])
-gnd(RP + 60, rtc["GND"])
+line([(RP, rtc["GND"]), (RP + 25, rtc["GND"])])
+gnd(RP + 25, rtc["GND"])
 
-# bus lines
-line([(DP, lcd["SDA"]), (SDA_X, lcd["SDA"]), (SDA_X, rtc["SDA"]), (RP, rtc["SDA"])], BUS, 2.4)
-line([(DP, lcd["SCL"]), (SCL_X, lcd["SCL"]), (SCL_X, rtc["SCL"]), (RP, rtc["SCL"])], BUS, 2.4)
+# bus lines: vertical SCL / SDA wires, pull-ups R2 / R1 continue them straight up
+PU_TOP, PU_BOT = 140, 220
+line([(SDA_X, PU_BOT), (SDA_X, rtc["SDA"]), (RP, rtc["SDA"])], BUS, 2.4)
+line([(SCL_X, PU_BOT), (SCL_X, rtc["SCL"]), (RP, rtc["SCL"])], BUS, 2.4)
+line([(DP, lcd["SDA"]), (SDA_X, lcd["SDA"])], BUS, 2.4)       # crosses SCL wire, no junction
+dot(SDA_X, lcd["SDA"], BUS)
+line([(DP, lcd["SCL"]), (SCL_X, lcd["SCL"])], BUS, 2.4)
+dot(SCL_X, lcd["SCL"], BUS)
 line([(PL, left["SDA"]), (SDA_X, left["SDA"])], BUS, 2.4)
 dot(SDA_X, left["SDA"], BUS)
-# SCL from Nano crosses SDA line (no junction)
-line([(PL, left["SCL"]), (SCL_X, left["SCL"])], BUS, 2.4)
+line([(PL, left["SCL"]), (SCL_X, left["SCL"])], BUS, 2.4)    # crosses SDA wire, no junction
 dot(SCL_X, left["SCL"], BUS)
-text(SDA_X + 6, rtc["SDA"] + 22, "SDA", 13, "start", "bold", BUS)
-text(SCL_X - 6, rtc["SCL"] + 50, "SCL", 13, "end", "bold", BUS)
-# pull-up on SDA
-PUX = 530
-dot(PUX, left["SDA"], BUS)
-resistor_v(PUX, left["SDA"], 165, "R1 10k")
-vcc(PUX, 165)
-text(PUX + 16, 232, "pull-up", 12, "start", color="#555", italic=True)
+text(SDA_X + 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SDA", 13, "start", "bold", BUS)   # mid of vertical wire
+text(SCL_X - 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SCL", 13, "end", "bold", BUS)
+# I2C pull-ups R1 (SDA), R2 (SCL) on top of the vertical bus wires
+for x, name, dx, anc in ((SDA_X, "R1", 14, "start"), (SCL_X, "R2", -14, "end")):   # labels outside
+    resistor_v(x, PU_BOT, PU_TOP, "")
+    m = (PU_TOP + PU_BOT) / 2
+    text(x + dx, m - 4, name, 14, anc, "bold")
+    text(x + dx, m + 13, "4k7", 14, anc, "bold")
+# common +5V for both pull-ups
+line([(SCL_X, PU_TOP), (SDA_X, PU_TOP)])
+dot((SCL_X + SDA_X) / 2, PU_TOP)
+vcc((SCL_X + SDA_X) / 2, PU_TOP)
 
 # ---------------- AC/DC power supply ----------------
-SX, SY, SW, SH = 120, 760, 240, 150
+SX, SY, SW, SH = 120, 760, 220, 150   # same width as LCD / RTC
 box(SX, SY, SW, SH, "PS1  MEAN WELL IRM-10-5", "AC/DC 230 V~ → 5 V / 2 A, 10 W")
 text(SX + SW / 2, SY + 82, "~ / =", 26, "middle", color="#555")
 ps_in = {"L": 800, "N": 870}
@@ -223,25 +239,28 @@ for k, y in ps_out.items():
     pin(SX + SW, y, "R", {"+5V": "+V", "GND": "−V"}[k])
 SO = SX + SW + 30
 # +5V -> VIN
-VX = 545
+VX = 600
 line([(SO, ps_out["+5V"]), (VX, ps_out["+5V"]), (VX, left["VIN"]), (PL, left["VIN"])])
-dot(450, ps_out["+5V"])
-vcc(450, ps_out["+5V"])
+dot(SO + 30, ps_out["+5V"])
+vcc(SO + 30, ps_out["+5V"])          # same distance as GND
 line([(SO, ps_out["GND"]), (SO + 30, ps_out["GND"])])
 gnd(SO + 30, ps_out["GND"])
 
 # ---------------- Relay module ----------------
-KX, KY, KW, KH = 1080, 130, 260, 190
+KX, KY, KW, KH = 1150, 130, 260, 190
 box(KX, KY, KW, KH, "K1  1-CHANNEL RELAY MODULE 5 V", "active LOW: D12 = LOW → relay ON", dashed=True)
 pin(KX, right["D12"], "L", "IN", L=30)
 line([(PR, right["D12"]), (KX - 30, right["D12"])])
-kb = {"VCC": 1120, "GND": 1180}
-for k, x in kb.items():
-    pin(x, KY + KH, "B", k, L=26)
-vcc(1120, KY + KH + 26, down=True)
-gnd(1180, KY + KH + 26)
+# VCC / GND on the left above IN (same style as LCD / RTC)
+kb = {"VCC": right["D12"] - 70, "GND": right["D12"] - 40}
+for k, y in kb.items():
+    pin(KX, y, "L", k)
+line([(KX - 30, kb["VCC"]), (KX - 55, kb["VCC"])])
+vcc(KX - 55, kb["VCC"])
+line([(KX - 30, kb["GND"]), (KX - 55, kb["GND"])])
+gnd(KX - 55, kb["GND"])
 # coil
-cx, cy = 1170, 215
+cx, cy = 1240, 215
 a(f'<rect x="{cx - 16}" y="{cy - 26}" width="32" height="52" fill="white" stroke="{INK}" stroke-width="2.2"/>')
 line([(cx - 16, cy + 26), (cx + 16, cy - 26)], w=1.6)
 # contacts: NO top, COM middle, NC bottom
@@ -250,16 +269,16 @@ for k, y in ko.items():
     line([(KX + KW, y), (KX + KW + 30, y)])
     term(KX + KW + 30, y)
     text(KX + KW + 7, y - 7, k, 12, "start", "bold")
-line([(KX + KW, ko["NO"]), (1255, ko["NO"]), (1255, 198)])
-line([(KX + KW, ko["NC"]), (1255, ko["NC"]), (1255, 262)])
-line([(KX + KW - 40, ko["COM"]), (1290, ko["COM"])])
-dot(1290, ko["COM"])
-line([(1290, ko["COM"]), (1257, 262)], w=2.4)          # blade resting on NC
-line([(1255, 198), (1265, 198)])
-line([(1250, 262), (1262, 262)])
-line([(cx + 16, cy), (1274, 246)], dash="5 4", w=1.6)  # mechanical link
+line([(KX + KW, ko["NO"]), (1325, ko["NO"]), (1325, 198)])
+line([(KX + KW, ko["NC"]), (1325, ko["NC"]), (1325, 262)])
+line([(KX + KW, ko["COM"]), (1360, ko["COM"])])    # COM terminal → blade pivot
+dot(1360, ko["COM"])
+line([(1360, ko["COM"]), (1327, 262)], w=2.4)          # blade resting on NC
+line([(1325, 198), (1335, 198)])
+line([(1320, 262), (1332, 262)])
+line([(cx + 16, cy), (1344, 246)], dash="5 4", w=1.6)  # mechanical link
 # panel indicator LED wired to module LED pads
-lx1, lx2 = 1240, 1320
+lx1, lx2 = 1310, 1390
 for x in (lx1, lx2):
     line([(x, KY + KH), (x, KY + KH + 8)])
 text((lx1 + lx2) / 2, KY + KH - 8, "LED pads", 12, "middle", color="#555")
@@ -270,17 +289,18 @@ text((lx1 + lx2) / 2, 408, "relay status LED", 13, "middle", "bold")
 text((lx1 + lx2) / 2, 424, "(module LED moved off-board)", 12, "middle", color="#555", italic=True)
 
 # load circuit
-LX = 1470
-line([(KX + KW + 30, ko["NO"]), (LX, ko["NO"]), (LX, 208)])
-lamp(LX, 230)
-line([(LX, 252), (LX, 262), (1405, 262), (1405, ko["COM"]), (KX + KW + 30, ko["COM"])])
-text(LX + 28, 226, "street", 13, "start", "bold")
-text(LX + 28, 242, "lighting", 13, "start", "bold")
-text(LX + 28, 258, "circuit", 13, "start", "bold")
+LX = 1540
+LY = (ko["NO"] + ko["COM"]) / 2          # lamp centred between NO and COM
+line([(KX + KW + 30, ko["NO"]), (LX, ko["NO"]), (LX, LY - 20)])
+lamp(LX, LY)
+line([(LX, LY + 20), (LX, ko["COM"]), (KX + KW + 30, ko["COM"])])
+text(LX + 28, LY - 12, "street", 13, "start", "bold")
+text(LX + 28, LY + 4, "lighting", 13, "start", "bold")
+text(LX + 28, LY + 20, "circuit", 13, "start", "bold")
 text(KX + KW + 42, ko["NC"] + 5, "n.c.", 13, "start", color="#555", italic=True)
 
 # ---------------- Buttons ----------------
-GX = 1060
+GX = 1130
 for k, lab in (("D9", "SW1 [SEL]"), ("D8", "SW2 [+]"), ("D7", "SW3 [−]")):
     y = right[k]
     button(PR, y, GX, lab)
@@ -290,46 +310,49 @@ gnd(GX, right["D7"] + 20)
 text(PR + 10, right["D7"] + 30, "active LOW, internal pull-ups", 12, "start", color="#555", italic=True)
 
 # ---------------- GPS ----------------
-GPX, GPY, GPW, GPH = 1100, 560, 230, 170
+GPX, GPY, GPW, GPH = 1170, 570, 230, 170
 box(GPX, GPY, GPW, GPH, "GPS  u-blox NEO-6M", "UART 9600 Bd")
-gp = {"VCC": 590, "RX": 630, "TX": 670, "GND": 705}
+gp = {"VCC": 600, "RX": right["D3"], "TX": 680, "GND": 715}   # RX level with D3
 for k, y in gp.items():
     pin(GPX, y, "L", k)
 GL = GPX - 30
 line([(GL, gp["VCC"]), (GL - 20, gp["VCC"])])
 netlabel(GL - 20, gp["VCC"], "3V3")
 # D4 (RX) <- GPS TX ; D3 (TX) -> GPS RX
-line([(PR, right["D4"]), (990, right["D4"]), (990, gp["TX"]), (GL, gp["TX"])])
-line([(PR, right["D3"]), (1020, right["D3"]), (1020, gp["RX"]), (GL, gp["RX"])])
+BMX = (PR + GX) / 2   # under the centre of the buttons
+line([(PR, right["D4"]), (BMX, right["D4"]), (BMX, gp["TX"]), (GL, gp["TX"])])
+line([(PR, right["D3"]), (GL, gp["RX"])])                    # straight
 line([(GL, gp["GND"]), (GL - 25, gp["GND"])])
 gnd(GL - 25, gp["GND"])
-line([(GPX + GPW, 600), (GPX + GPW + 40, 600)])
-antenna(GPX + GPW + 40, 600)
-text(GPX + GPW + 60, 560, "antenna", 12, "start", color="#555", italic=True)
+line([(GPX + GPW, 610), (GPX + GPW + 40, 610)])
+antenna(GPX + GPW + 40, 610)
+text(GPX + GPW + 60, 570, "antenna", 12, "start", color="#555", italic=True)
 
 # ---------------- Notes ----------------
-nx, ny = 600, 830
+nx, ny = 670, 838 + 86 - 24 - 4 * 21   # last note baseline = last title-block line (ty + 86)
 text(nx, ny, "Notes", 15, "start", "bold")
 notes = [
     "Power symbols +5V / GND / 3V3 with the same name are connected.",
     "+5V rail = output of PS1; it feeds VIN and all 5 V modules.",
     "* USB-powered variant: PS1 omitted, +5V rail is taken from the Nano 5V pin.",
-    "I²C pull-up R1 only on SDA (modules have none); SCL uses the MCU internal pull-up.",
+    "I²C pull-ups R1, R2 4k7 on SDA and SCL (modules have none).",
     "Wire crossings without a dot are not connected.",
 ]
 for i, s in enumerate(notes):
     text(nx, ny + 24 + i * 21, "• " + s, 13)
 
 # title block
-tx, ty, tw, th = 1150, 930, 420, 100
+tw, th = 400, 100
+tx, ty = 1561 - tw, 838   # right edge aligned with the lamp (graphics edge)
 a(f'<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" fill="none" stroke="{INK}" stroke-width="2"/>')
 line([(tx, ty + 44), (tx + tw, ty + 44)], w=1.4)
-line([(tx + 210, ty + 44), (tx + 210, ty + th)], w=1.4)
+line([(tx + 200, ty + 44), (tx + 200, ty + th)], w=1.4)
 text(tx + 12, ty + 30, "SolarTimer – wiring diagram", 19, "start", "bold")
 text(tx + 12, ty + 66, "Sun-driven street light switch", 12)
 text(tx + 12, ty + 86, "Arduino Nano", 12)
-text(tx + 222, ty + 66, "Author: Štěpán Škrob", 12)
-text(tx + 222, ty + 86, "Rev. 2 · 2026-12-23", 12)
+text(tx + 212, ty + 66, "Author: Štěpán Škrob", 12)
+text(tx + 212, ty + 86, "Rev. 3 · 2026-12-25", 12)
 
+a("</g>")
 a("</svg>")
 open(sys.argv[1], "w", encoding="utf-8").write("\n".join(out))

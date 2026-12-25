@@ -178,8 +178,145 @@ sentencesWithFix=0
 failedChecksum=0
 passedChecksum=0
 
---------------
 
+
+------------------------------------
+
+MEMORY USAGE BEFORE SAVINGS - 2026-12-24
+=========================================
+
+PS C:\Arduino\SolarTimer> pio run -t upload
+Processing nano_new (platform: atmelavr; board: nanoatmega328new; framework: arduino)
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/atmelavr/nanoatmega328new.html
+PLATFORM: Atmel AVR (5.1.0) > Arduino Nano ATmega328 (New Bootloader)
+HARDWARE: ATMEGA328P 16MHz, 2KB RAM, 30KB Flash
+DEBUG: Current (avr-stub) External (avr-stub, simavr)
+PACKAGES: 
+ - framework-arduino-avr @ 5.2.0 
+ - tool-avrdude @ 1.60300.200527 (6.3.0) 
+ - toolchain-atmelavr @ 1.70300.191015 (7.3.0)
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 34 compatible libraries
+Scanning dependencies...
+Dependency Graph
+|-- AT24C @ 1.2.2
+|-- LCDI2C_Multilingual_MCD @ 2.1.0
+|-- TinyGPSPlus @ 1.0.3
+|-- SolarCalculator @ 2.0.2
+|-- uRTCLib @ 6.9.7
+|-- Mini_Button @ 1.4.0
+|-- SoftwareSerial @ 1.0
+|-- Wire @ 1.0
+Building in release mode
+Compiling .pio\build\nano_new\src\DateTime.cpp.o
+Compiling .pio\build\nano_new\src\buttons.cpp.o
+Compiling .pio\build\nano_new\src\config.cpp.o
+Compiling .pio\build\nano_new\src\display.cpp.o
+Compiling .pio\build\nano_new\src\gps.cpp.o
+Compiling .pio\build\nano_new\src\main.cpp.o
+Compiling .pio\build\nano_new\src\print.cpp.o
+Compiling .pio\build\nano_new\src\switch.cpp.o
+Compiling .pio\build\nano_new\lib968\Wire\Wire.cpp.o
+Compiling .pio\build\nano_new\lib968\Wire\utility\twi.c.o
+Compiling .pio\build\nano_new\lib453\AT24C\at24cxxx.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\Custom\Symbols.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\Custom\Vietnamese.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\base\LCDI2C.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\base\LCDI2C_Custom.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\base\LCDI2C_Table.cpp.o
+Archiving .pio\build\nano_new\lib453\libAT24C.a
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\base\LCDI2C_UTF8.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\rommaps\Generic.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\rommaps\Katakana.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\rommaps\Latin.cpp.o
+Archiving .pio\build\nano_new\lib968\libWire.a
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\rommaps\Russian.cpp.o
+Compiling .pio\build\nano_new\lib6b8\LCDI2C_Multilingual\rommaps\RussianLatin.cpp.o
+Compiling .pio\build\nano_new\lib953\TinyGPSPlus\TinyGPS++.cpp.o
+Compiling .pio\build\nano_new\lib83d\SolarCalculator\SolarCalculator.cpp.o
+Compiling .pio\build\nano_new\lib4e6\uRTCLib\uRTCLib.cpp.o
+Compiling .pio\build\nano_new\lib7e4\Mini_Button\Mini_Button.cpp.o
+Compiling .pio\build\nano_new\lib26e\SoftwareSerial\SoftwareSerial.cpp.o
+Archiving .pio\build\nano_new\libFrameworkArduinoVariant.a
+Compiling .pio\build\nano_new\FrameworkArduino\CDC.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\HardwareSerial.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\HardwareSerial0.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\HardwareSerial1.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\HardwareSerial2.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\HardwareSerial3.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\IPAddress.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\PluggableUSB.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\Print.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\Stream.cpp.o
+Archiving .pio\build\nano_new\lib6b8\libLCDI2C_Multilingual.a
+Compiling .pio\build\nano_new\FrameworkArduino\Tone.cpp.o
+Archiving .pio\build\nano_new\lib7e4\libMini_Button.a
+Compiling .pio\build\nano_new\FrameworkArduino\USBCore.cpp.o
+Archiving .pio\build\nano_new\lib953\libTinyGPSPlus.a
+Archiving .pio\build\nano_new\lib83d\libSolarCalculator.a
+Archiving .pio\build\nano_new\lib26e\libSoftwareSerial.a
+Archiving .pio\build\nano_new\lib4e6\libuRTCLib.a
+Compiling .pio\build\nano_new\FrameworkArduino\WInterrupts.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\WMath.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\WString.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\abi.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\hooks.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\main.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\new.cpp.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring_analog.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring_digital.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring_pulse.S.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring_pulse.c.o
+Compiling .pio\build\nano_new\FrameworkArduino\wiring_shift.c.o
+Archiving .pio\build\nano_new\libFrameworkArduino.a
+Linking .pio\build\nano_new\firmware.elf
+Checking size .pio\build\nano_new\firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [========  ]  80.5% (used 1649 bytes from 2048 bytes)
+Flash: [==========]  96.5% (used 29654 bytes from 30720 bytes)
+Building .pio\build\nano_new\firmware.hex
+Configuring upload protocol...
+AVAILABLE: arduino
+CURRENT: upload_protocol = arduino
+Looking for upload port...
+Auto-detected: COM3
+Uploading .pio\build\nano_new\firmware.hex
+
+avrdude: AVR device initialized and ready to accept instructions
+
+Reading | ################################################## | 100% 0.01s
+
+avrdude: Device signature = 0x1e950f (probably m328p)
+avrdude: reading input file ".pio\build\nano_new\firmware.hex"
+avrdude: writing flash (29654 bytes):
+
+Writing | ################################################## | 100% 11.15s
+
+avrdude: 29654 bytes of flash written
+avrdude: verifying flash memory against .pio\build\nano_new\firmware.hex:
+avrdude: load data flash data from input file .pio\build\nano_new\firmware.hex:
+avrdude: input file .pio\build\nano_new\firmware.hex contains 29654 bytes
+avrdude: reading on-chip flash data:
+
+Reading | ################################################## | 100% 9.98s
+
+avrdude: verifying ...
+avrdude: 29654 bytes of flash verified
+
+avrdude: safemode: Fuses OK (E:00, H:00, L:00)
+
+avrdude done.  Thank you.
+
+============================================================================================ [SUCCESS] Took 33.82 seconds ============================================================================================
+PS C:\Arduino\SolarTimer> 
+
+
+
+------------------------------------
 
 
 draft of screen designs:

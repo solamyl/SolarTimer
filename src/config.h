@@ -33,7 +33,7 @@ protected:
 
 public:
     // default values in default constructor
-    Config_s() : crc16(0), latitude(0.0), longitude(0.0), hdop(-1.0), switchSunAltitude_x10(-20), switchTimeDelay(0)
+    Config_s() : crc16(0), latitude(0.0), longitude(0.0), hdop(-1.0), switchSunAltitude_x10(-25), switchTimeDelay(0)
     {
     }
 

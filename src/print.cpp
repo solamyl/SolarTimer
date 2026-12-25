@@ -66,8 +66,10 @@ int printInt(char * buf, int value, bool forceSign/*=false*/, int8_t reserve/*=0
 int printFloat(char * buf, float value, int8_t precision/*=1*/, bool forceSign/*=false*/, int8_t reserve/*=0*/, bool trailingZero/*=true*/)
 {
     // check for exceptional values
-    if (isnan(value))
-        return printString(buf, "NaN", reserve, trailingZero);
+    // NaN is more imprortant than +/-Inf here - SolarCalculator may return NaN under certain conditions
+    // i.e. "no sunrise today" in polar regions, but it is already handled in code before calling this function
+    /*if (isnan(value))
+        return printString(buf, "NaN", reserve, trailingZero);*/
     /*if (isinf(value))
         return printString(buf, value < 0 ? "-Inf" : "+Inf", reserve, trailingZero);*/
 

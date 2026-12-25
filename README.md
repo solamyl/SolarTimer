@@ -9,7 +9,7 @@ depending on sunset/sunrise at actual geo position. With GPS and RTC.
 * LCD display 20x4 LCD2004A
 * 1-channel 5V relay module
 * power supply Mean Well IRM-10-5 (230 V AC → 5 V DC, 2 A)
-* 3 pushbuttons, 10k resistor, wires, etc.
+* 3 pushbuttons, 2× 4k7 resistor (I²C pull-ups), wires, etc.
 
 ## Libraries used
 * TinyGPSPlus
@@ -25,7 +25,7 @@ depending on sunset/sunrise at actual geo position. With GPS and RTC.
 * Relay: D12, active LOW (LOW = lights on)
 * Buttons SEL / + / −: D9 / D8 / D7 to GND (internal pull-ups)
 * GPS: D4 = RX (from GPS TX), D3 = TX (to GPS RX), SoftwareSerial 9600 Bd, powered from 3V3
-* I²C (A4 = SDA, A5 = SCL): LCD at 0x27, RTC at 0x68; 10k pull-up on SDA
+* I²C (A4 = SDA, A5 = SCL): LCD at 0x27, RTC at 0x68 + EEPROM AT24C32 at 0x57 (same module); 4k7 pull-ups on SDA and SCL
 * USB-powered variant: without the power supply, modules are fed from the Nano 5V pin
 
 Source: [docs/wiring_diagram.py](docs/wiring_diagram.py) (`py wiring_diagram.py wiring_diagram.svg`),
@@ -41,6 +41,52 @@ Print at 100 % (actual size). The bottom corners are left empty on purpose.
 Source: [docs/front_panel_label.py](docs/front_panel_label.py)
 (`py front_panel_label.py front_panel_label.png --dpi 600 --bw`, needs Pillow and Windows Arial fonts).
 
+## Tools
+Small test sketches in [tools/](tools/), each a separate PlatformIO project (same board `nano_new`,
+same wiring). Upload the tool, use it with the serial monitor at 115200 Bd, then upload SolarTimer again:
+`pio run -d tools/<name> -t upload` and `pio device monitor -d tools/<name>`.
+* [gps_passthrough](tools/gps_passthrough/) — copies the raw NMEA sentences from the GPS to the serial monitor;
+  at start temporarily turns off the sentences SolarTimer doesn't use (keys `m` / `d`), shows the data rate in B/s.
+* [eeprom_config](tools/eeprom_config/) — shows the config stored in the EEPROM (position, HDOP, sun altitude,
+  delay, CRC) and changes it for testing: `x` = invalidate (wrong CRC → SolarTimer resets the config to defaults
+  at the next start), `c` = write the correct CRC for the stored values, `d` = write the clean default config,
+  `z` = zero all values (CRC 0 → invalid).
+
+## Datasheets & references
+Local copies in [docs/](docs/), originals on the web:
+* [DS3231.pdf](docs/DS3231.pdf) — RTC DS3231, Maxim/Analog Devices 19-5170 Rev 10 (3/2015)
+  ([web](https://www.analog.com/media/en/technical-documentation/data-sheets/DS3231.pdf))
+* [AT24C32.pdf](docs/AT24C32.pdf) — I²C EEPROM AT24C32 on the RTC module (0x57), Atmel doc0336
+  ([web](https://ww1.microchip.com/downloads/en/DeviceDoc/doc0336.pdf))
+* [UM10204.pdf](docs/UM10204.pdf) — NXP *I2C-bus specification and user manual*, Rev. 7.0 (10/2021)
+  ([web](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)). Chapters relevant to this project:
+  * 3.1.4 START and STOP conditions — noise on SDA while SCL is high looks like a false START/STOP
+  * 3.1.6 Acknowledge (ACK) — slaves drive SDA too (why SDA is the more sensitive line)
+  * 3.1.16 Bus clear — the 9-clock procedure used by the planned `i2cBusClear()`
+  * 4.2.2 Time-out feature (SMBus) — plain I²C has no timeout; SMBus adds 25–35 ms
+  * 6.1 Electrical specifications — Standard-mode: max. 400 pF bus capacitance, rise time ≤ 1000 ns, 3 mA sink
+  * 7.1 Pull-up resistor sizing — min./max. pull-up from supply voltage and bus capacitance
+  * 7.2 Operating above the maximum allowable bus capacitance, 7.2.3 Bus buffers — for longer cables
+* [NEO-6M.pdf](docs/NEO-6M.pdf) — GPS u-blox NEO-6 series data sheet, GPS.G6-HW-09005 (12/2011)
+  ([web](https://content.u-blox.com/sites/default/files/products/documents/NEO-6_DataSheet_%28GPS.G6-HW-09005%29.pdf)).
+  Relevant: Configuration → Default settings (9600 Bd, default NMEA output), Electrical specifications.
+  NMEA sentences are not in the data sheet, see the protocol specification below.
+* [NEO-6M_protocol.pdf](docs/NEO-6M_protocol.pdf) — u-blox 6 *Receiver Description including Protocol Specification*,
+  GPS.G6-SW-10018-F, 210 pages
+  ([web](https://content.u-blox.com/sites/default/files/products/documents/u-blox6_ReceiverDescrProtSpec_%28GPS.G6-SW-10018%29_Public.pdf)).
+  Chapters relevant to this project:
+  * 2.3 Navigation Output Filters — when a position is marked valid (PDOP / accuracy masks)
+  * 6 NMEA Protocol Configuration — invalid positions are not reported by default
+  * 18 Position Fix Flags in NMEA Mode — RMC status A/V vs. GGA quality 0/1/2/6 per receiver state
+  * 19 NMEA Messages Overview, 20.3 GGA, 20.10 RMC — sentence fields and formats (`ddmm.mmmm`)
+  * 21.11 UBX,40 — `$PUBX,40` set NMEA message output rate (used by `tools/gps_passthrough`)
+  * 31.2 CFG-CFG — clear/save/load configuration (permanent save — deliberately not used)
+  * A.3 Navigation Settings (UBX-CFG-NAV5) — defaults (PDOP mask, accuracy mask, DR timeout)
+  * The NMEA 0183 standard itself is not freely available (sold by NMEA); the u-blox spec is enough.
+* SMBus specification: [smbus.org/specs](http://smbus.org/specs/)
+* Other docs: [DCF77.pdf](docs/DCF77.pdf), [MAS6181B datasheet.pdf](docs/MAS6181B%20datasheet.pdf),
+  [AM receiver DAEV6180B1COB.pdf](docs/AM%20receiver%20DAEV6180B1COB.pdf)
+
 ## User's manual
 TODO TOO
 
@@ -53,50 +99,50 @@ lamps went off, display stayed at "vypnutí za 1 sec", no button worked, not eve
 
 Most likely cause: interference spike when the relay breaks the contactor coil current (inductive load,
 kV spike + arc on the relay contacts) → I²C bus gets confused (typically a slave holds SDA low) →
-AVR `Wire` waits forever, because its timeout is disabled by default
+AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](docs/UM10204.pdf) §4.2.2), because its timeout is disabled by default
 (`twi_timeout_us = 0` in framework-arduino-avr 5.2.0) → `loop()` stops, so buttons and the SEL reset stop too.
 
-**Plan: first test the current code on a test setup, then make the changes below.**
+### Plan (order of work)
+1. Test the current code on a test setup first.
+2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
+3. [Memory savings](#2-memory-savings) — flash is 96.5 % full, the software fixes need room.
+4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
+5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
+   clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
+6. [Watchdog & diagnostics](#5-watchdog--diagnostics) — last resort + find out *where* it hung.
+7. [Possible features](#6-possible-features) — compile-time feature switches (SWITCH_DELAY −508 B, LCD_UTF8 −604 B), separate ON/OFF sun altitude, label fix.
 
-Hardware:
-- [ ] RC snubber directly on the contactor coil terminals A1–A2: 100 Ω / 0.5–1 W + 100 nF X2 275 V~
-      (220–470 nF for a big contactor), or the contactor manufacturer's RC module; optionally varistor 275 V~.
-      See [docs/contactor_rc_snubber.svg](docs/contactor_rc_snubber.svg)
-      (source [py](docs/contactor_rc_snubber.py)).
-- [ ] I²C pull-ups 4.7k on both SDA and SCL (now only 10k on SDA).
-- [ ] 25 cm cables to the front panel: twist SDA with GND and SCL with VCC (or use UTP cable),
+---
+
+### 1. Hardware
+- [x] RC snubber directly on the contactor coil terminals A1–A2 — done: ready-made RC absorber module
+      (RC + varistor, AC/DC 5–400 V, GME) on A1–A2, wires 10–15 cm (terminals on opposite sides).
+      Values if built discretely: 100 Ω / 0.5–1 W + 100–150 nF X2 275 V~ (220–470 nF for a big contactor).
+      NOT across the relay contacts (~7 mA leakage → contactor may hum / not release).
+      See [docs/contactor_rc_snubber.svg](docs/contactor_rc_snubber.svg) (source [py](docs/contactor_rc_snubber.py)).
+- [x] I²C pull-ups 4.7k on both SDA and SCL (done 2026-12-25, was 10k on SDA only; I²C at 5 V / ~100 pF allows ~1.5–12 kΩ —
+      [UM10204](docs/UM10204.pdf) §7.1 Pull-up resistor sizing, limits in §6.1).
+      Wiring diagram updated (Rev. 3).
+- [ ] 25 cm cables to the front panel (~25 pF, far below the 400 pF limit, [UM10204](docs/UM10204.pdf) §6.1; for much longer cables
+      see §7.2 / §7.2.3 bus buffers): twist SDA with GND and SCL with VCC (or use UTP cable),
       100 nF between VCC and GND at the display, route them away from 230 V wires.
 - [ ] Optional: 100 nF from button inputs D7/D8/D9 to GND; ferrite rings on display/GPS cables.
 - Metal shielding is not a priority (interference comes mainly over wires, the relay is inside the box).
 
-Software:
-- Flash budget: build 2026-12-23 uses 29654 / 30720 B flash (96.5 %), RAM 1649 / 2048 B (80.5 %) —
-  only ~1 KB left for the changes below. If needed, free space first (PlatformIO Home → Project Inspect;
-  candidates: LCDI2C_Multilingual char tables, debug `Serial.print` strings).
-- [ ] `Wire.setWireTimeout(25000, true)` after I²C init, so a confused bus can't block forever.
-- [ ] Own function `i2cBusClear()` (not part of AVR Wire): `Wire.end()`, then up to 9 clocks on SCL (A5)
-      until the slave releases SDA (A4), then STOP, then `Wire.begin()` + timeout again.
-      Lines are only pulled LOW or released (INPUT_PULLUP), never driven HIGH.
-      Call it at startup (DS3231 is battery-backed and may keep holding SDA through an Arduino reset)
-      and after a timeout.
-- [ ] After a timeout (`Wire.getWireTimeoutFlag()`): bus clear, re-init LCD (4-bit nibble sync may be lost),
-      `Wire.clearWireTimeoutFlag()`, ignore the RTC values of that cycle (don't decide about the relay on bad data).
-- [ ] Watchdog during run: `wdt_enable(WDTO_8S)` in `setup()`, `wdt_reset()` in `loop()`
-      (nano_new = Optiboot handles WDT reset fine).
-- [ ] Record the reset cause: Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
-      so the sketch can't see WDRF. Use WDT "interrupt + reset" mode: in the WDT ISR write to internal EEPROM
-      (the ATmega328P's own 1 KB EEPROM via `<avr/eeprom.h>` — independent of I²C; currently unused,
-      config lives in the external AT24C32 at 0x57; use `eeprom_update_*`, only on reset, never in `loop()`)
-      "watchdog", a counter and the current program phase (variable updated in `loop()`: RTC read, LCD write, GPS…),
-      so it shows *where* it hung. Show it on the display / serial after restart.
-      (Simpler alternative: `.noinit` RAM marker — survives WDT/soft reset, not power loss.)
-- [ ] After a (watchdog) restart at night, switch the lights on immediately instead of waiting
-      for the switch delay (`initSwitch()` sets the relay OFF and the delay countdown starts).
+### 2. Memory savings
+Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
+RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
+rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
 
-### Memory savings (needed before the fixes above)
-Analysis of `firmware.elf` 2026-12-23 (avr-size / avr-nm): flash 29654 / 30720 B, RAM 1649 / 2048 B
-(`.data` 770 B, `.bss` 879 B).
-
+#### 2a. Build configuration & strings (low effort)
+- [x] **`-mcall-prologues`** (done 2026-12-25: 29502 → 28712 B, **−790 B flash**, RAM unchanged, no code change):
+      `build_flags = -mcall-prologues` in `platformio.ini` `[env]` (Arduino IDE: would need `platform.local.txt`,
+      not set up). Functions that
+      save many registers call the shared `__prologue_saves__` / `__epilogue_restores__` (already linked by
+      the libraries) instead of inline 18× `push` / 18× `pop`. Cost: a few cycles per call — irrelevant here.
+      Also removes most of the cost of an early `return` (e.g. the `isnan()` check in `printFloat`: each exit
+      had its own 18× `pop` because `return printString(…)` is a tail call = `jmp`, the normal exit is `ret`;
+      not a jump-distance problem — `rjmp` reaches ±4 KB). `-fno-optimize-sibling-calls` was worse (+14 B).
 - [ ] **Switchable debug output** (biggest flash saving, est. 2–3 KB): 217 `Serial.print*` calls.
       Wrap them in macros that compile to nothing without `DEBUG_SERIAL`:
       ```cpp
@@ -112,13 +158,291 @@ Analysis of `firmware.elf` 2026-12-23 (avr-size / avr-nm): flash 29654 / 30720 B
       `nano_new` without debug output for the real device (USB upload still works — that's the bootloader).
       Optionally per-module switches (`DEBUG_GPS`, `DEBUG_SWITCH`, `DEBUG_RTC`, …) to turn off
       debug output of parts that are already debugged.
-- [ ] **Strings out of RAM** (est. ~550 B RAM): string literals are copied to RAM on AVR; none of the
+- [ ] **Serial strings out of RAM** (est. ~550 B RAM): string literals are copied to RAM on AVR; none of the
       116 literal `Serial.print("...")` uses `F()` → use `Serial.print(F("..."))`.
-      Display texts (`"ZAPNUTI ZA"`, `"[RESET]"`, menu texts…) → `PROGMEM` + a `_P` variant of `printString`.
+- [ ] **Display strings out of RAM** (est. ~250 B RAM): ~255 B of `.data` are LCD texts passed to `printString`
+      (`"slunce"`, `"ZAPNUTI ZA"`, `"dni"`/`"hod"`/`"min"`, `"FAIL"`/`"OK"`, build string, `appVersion`…).
+      All callers pass literals → make `printString` read from flash (`strlen_P`/`pgm_read_byte`)
+      and call it with `PSTR("…")`; `const char appVersion[] PROGMEM`.
 - [ ] **Smaller Serial buffers** (~100 B RAM): `Serial` object = 157 B incl. 2 × 64 B buffers →
       `build_flags = -D SERIAL_TX_BUFFER_SIZE=32 -D SERIAL_RX_BUFFER_SIZE=16`.
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
-- [ ] Only if still short: replace LCDI2C_Multilingual (UTF-8 support: `getCharacter` 600 B, `println` 534 B…,
-      est. ~1 KB flash) by a plain I²C LCD library — display texts are ASCII only and the code uses just
-      `init`, `backlight/noBacklight`, `home`, `setCursor`, `println`.
-- Float math (`calcSunriseSunset`, SolarCalculator, `printFloat`, `fmod`) is needed, little to save there.
+
+#### 2b. Code de-duplication (code review 2026-12-24; items 1–6 est. 1.8–2.7 KB flash in total)
+- [ ] **LCD output without the UTF-8 machinery** (est. 450–550 B): 18× `lcd.println(buf)` in `display.cpp` go
+      through `LCDI2C_UTF8::println` (UTF-8 decoding, word wrap) although all lines are ASCII padded to 20 chars
+      → helpers in `display.cpp`: `lcdHome()` (row = 0) and `lcdLine(buf)` = `lcd.LCDI2C::setCursor(0, row++)`
+      + 20× `lcd.LCDI2C::write(c)` (pad with spaces after the string end). Replace 4× `lcd.home()` and
+      18× `lcd.println(buf)`. Notes: `Print::write(buf, len)` is hidden in `LCDI2C` → write per char;
+      set the cursor for every row (20×4 rows are not consecutive in DDRAM); display texts must stay ASCII.
+      **Measured 2026-12-24** (prototype in a temp copy): −604 B flash, +1 B RAM; no `LCDI2C_UTF8::print*` left.
+      Test all screens on the real display before deploying.
+- [ ] **One number formatter** (est. 500–700 B): `print.cpp` `printInt`/`printFloat`/`printString`/`printDelay`
+      repeat the same pad/copy/terminate tail; `printFloat` (496 B) uses float digit loop but only 1 or 4 decimals
+      are needed → integer `printFixed(buf, long v, decimals, sign, reserve, …)`; sun altitude straight from
+      `switchSunAltitude_x10`. `printDelay` (ms and s variants, 4 unit branches each) → table loop
+      `{86400, 3600, 60, 1}` + `"dni\0hod\0min\0sec"`.
+      **Measured 2026-12-25** (temp copy, `printDelay` not touched yet):
+      - `printFixed(buf, long v, int8_t decimals, …)` = old `printInt` digit loop + `if (--decimals == 0) '.'`;
+        `printInt` → one-line wrapper, `printFloat` → `×10` per decimal, round half away from zero, call
+        `printFixed` (int and float printing 720 → 540 B): **−180 B**.
+      - sun altitude `printFixed(buf + 7, config.switchSunAltitude_x10, 1, true, 6, false)`: another −24 B.
+      - dropping the `isnan()` check in `printFloat`: another −50 B. Today's callers can't get NaN (lat/lon from
+        GPS or CRC-checked config, sun altitude is an int), **but** the check was added (commit `05a26c5`) for the
+        debug prints of `sunset`/`sunrise` in `gps.cpp` (now commented out): SolarCalculator returns NaN when the
+        sun never reaches the set altitude that day (at 50° N: below ~−16.5° in June, above ~+16.5° in December;
+        the setting allows ±90°). Keep it, or drop it only behind a debug/feature switch.
+      - Total −254 B (−204 B with the NaN check kept). Rewriting only `printFloat` to integer digits saved
+        nothing (+8 B): its size is mostly 18 pushes + 2× 18 pops (two exits) and the float calls are cheap —
+        the gain is in sharing the code.
+      - Output checked against the old code (float32 emulation): identical, except `-0.0000` → `0.0000` and
+        exact halves now round correctly (`2.25` → `2.3`, old printed `2.2`).
+- [ ] **Sun event calculation** (est. 400–600 B, medium risk): `gps.cpp` `calculateSwitchTimes` has mirrored
+      ON/OFF blocks (NaN fallback `transit ± 12`, `+switchTimeDelay`, `localDateTime`, print) → one helper
+      `sunEvent(day, alt, rise, utc, local)`; `hoursToDateTime(h, y, m, d)` → `hoursToDateTime(h, const DateTime& day)`
+      using `DateTime` + `TimeSpan` instead of manual day/hour/minute arithmetic.
+      Test around midnight, noon, DST change and the NaN (polar) case.
+- [ ] **Display line building** (est. 250–400 B): 16× `fillUpToN` → `printString` → `println` pattern
+      → `lineStart(label_P)` / `lineEnd(row)`; diagnostic screen rows as a table `{label, test function}` + loop;
+      shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
+- [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
+      → `dir = plus.wasPressed() - minus.wasPressed()` + one block with `clampAdd(v, step, lo, hi)`;
+      shared `backlightTS = nowTS; refreshScreen = true;`.
+- [ ] **Integer HDOP** (measured −224 B flash, −2 B RAM): use `gps.hdop.value()` (hundredths) instead of float
+      division/compares in `display.cpp` and `gpsSync()`. Changing `config.hdop` type changes the EEPROM layout →
+      config resets once. The float library itself stays (sun calculation sin/cos/atan2, lat/lon, `printFloat`);
+      only `__gesf2` (10 B) drops out — the saving is the call sites: each float compare/op loads two 4-byte
+      operands into registers and calls a library routine, an int compare is a few instructions.
+- [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
+      `buttons.cpp`), `commitConfig()` (`updateCrc(); saveData();`), `rtcDateValid()` (same check in
+      `rtcCurrentTime()` and `testRtc()`).
+- [ ] `printDate`/`printTime` shared `put2()` helper (est. 60–100 B).
+- [ ] `TZ_offset`/`DST_offset` as `constexpr`, `DateTime::daysInMonth` + `screenSequence` to PROGMEM (~25 B RAM).
+- Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
+  `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
+- Only if still short: replace LCDI2C_Multilingual by a plain I²C LCD library (est. ~1 KB more) — display texts
+  are ASCII only and the code uses just `init`, `backlight/noBacklight`, `home`, `setCursor`, `println`.
+
+### 3. I2C robustness
+- [ ] **Read the RTC once per second, not on every `loop()` pass**: `rtc.refresh()` at `main.cpp:134` runs
+      unconditionally → continuous I²C traffic, so a spike almost always hits a transfer. Move it into the
+      once-per-second block (`if (refreshScreen || (now - last) >= 999)`). Simple and cuts bus traffic ~1000×.
+- [ ] `Wire.setWireTimeout(25000, true)` after I²C init, so a confused bus can't block forever
+      (25 ms = the SMBus minimum time-out, [UM10204](docs/UM10204.pdf) §4.2.2).
+      Where (checked 2026-12-24, libraries need no change — the timeout lives in `Wire`, and the only library
+      loops (AT24C read/write) break on bus errors):
+      - `main.cpp` `setup()`: right after `lcd.init()` (the LCD lib is the only `Wire.begin()` caller;
+        `Wire.begin()` doesn't reset the timeout); `i2cBusClear()` before `lcd.init()`.
+      - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:603`, NOT checked in
+        `main.cpp:86`, `main.cpp:134`, `gps.cpp:378` → add checks.
+      - AT24C reports errors via `getLastError()` (timeout = 5), already checked in `config.cpp`.
+      - LCD lib drops `endTransmission()` results → detect only via `Wire.getWireTimeoutFlag()` in `loop()`.
+      - New `src/i2c.cpp` (+ declaration in `globals.h`) for `i2cBusClear()`. Est. 150–250 B flash.
+- [ ] Own function `i2cBusClear()` (not part of AVR Wire; procedure per [UM10204](docs/UM10204.pdf) §3.1.16 Bus clear):
+      `Wire.end()`, then up to 9 clocks on SCL (A5)
+      until the slave releases SDA (A4), then STOP, then `Wire.begin()` + timeout again.
+      Lines are only pulled LOW or released (INPUT_PULLUP), never driven HIGH.
+      Call it at startup (DS3231 is battery-backed and may keep holding SDA through an Arduino reset)
+      and after a timeout.
+- [ ] After a timeout (`Wire.getWireTimeoutFlag()`): bus clear, re-init LCD (4-bit nibble sync may be lost),
+      `Wire.clearWireTimeoutFlag()`, ignore the RTC values of that cycle — don't call `checkSwitch()`
+      with time from a failed RTC read.
+
+### 4. GPS robustness
+Observed 2026-12-25 in operation: the GPS screen showed `akt: 0.1922, -38.266` instead of ~50.00, 14.58.
+TinyGPS++ 1.0.3 does check the NMEA checksum correctly, but it is only an 8-bit XOR: a random corrupted
+sentence passes with ~1/256 probability, and some errors (e.g. two identical characters lost) are not detected
+at all. Sentences get corrupted by SoftwareSerial RX overflow: GPS at 9600 Bd ≈ 1 char/ms, the 64 B buffer is full
+after ~65 ms, but `ss` is read only at the end of `loop()` after `display()` (20×4 LCD over I²C = tens of ms),
+`gpsSync()`, `calculateSwitchTimes()` and Serial debug output → chars are dropped, the head of one sentence
+joins the tail of another, fields shift. The observed values fit that: lat `11.532` (0° 11.532′) = 0.1922,
+lon `3815.96`,W = −38.266 — numbers from other fields that slid into the lat/lon positions.
+Risk: `gpsSync()` copies `gps.location` into `config` when HDOP is the best ever (or on the first good fix after
+restart) and the CRC check in `loop()` then saves it to EEPROM → a bogus position could survive restarts and stay
+until an even better HDOP arrives (possibly forever) → switch times computed for another place on Earth.
+- [ ] **Plausibility check before storing the position** (`gps.cpp` `gpsSync()`, `setPosition`):
+      store only if the new position is close to the stored one (e.g. within 0.5°), or — when it differs or no
+      position is stored yet — only after it has been confirmed by several consecutive consistent readings
+      (e.g. within ~0.001° over 10–30 s). Also reject values outside ±90° / ±180°.
+- [ ] **RMC × GGA cross-check** (uses the redundancy: both sentences carry the position of the same epoch):
+      accept a position only if RMC and GGA with the **same UTC time of fix** (hhmmss.ss field) agree
+      within **50 m** — approx. 0.00045° latitude and 0.0007° longitude at 50° N
+      (or `TinyGPSPlus::distanceBetween()` < 50, costs float math / flash). If they disagree, or one of them is
+      missing/corrupted, skip that second — store nothing, wait for the next epoch. A spliced sentence that passed
+      the checksum is off by degrees, so it can't match the other one.
+      Implementation: `TinyGPSCustom` fields for RMC time/lat/lon and GGA time/lat/lon (a few tens of bytes RAM),
+      compare after both are `isUpdated()`.
+      Why a tolerance and not an exact match: identical digits in both sentences are not guaranteed in the
+      u-blox 6 docs (only per-epoch output, GPS.G6-SW-10018 ch. 21.11 UBX,40), and the fix flags differ:
+      RMC `V` vs. GGA quality `6` in dead reckoning (ch. 18 Position Fix Flags; DR is off by default on NEO-6M,
+      DR timeout 0 s) — TinyGPS++ takes GGA `6` as a fix, RMC `V` not.
+- [ ] **Fewer dropped characters:**
+      - drain `ss` (`while (ss.available()) gps.encode(ss.read());`) also inside long operations, e.g. between
+        LCD rows in `display()` and before/after `calculateSwitchTimes()` — a small `pollGps()` helper;
+      - turn off unneeded NMEA sentences in the GPS module (GSV, GSA, VTG, GLL — TinyGPS++ uses only RMC and GGA)
+        → ~70 % less data on the line; command depends on the module (u-blox UBX-CFG-MSG / `$PUBX,40`,
+        MediaTek `$PMTK314`), send it in `setup()` on every start — temporary setting in the module's RAM, deliberately
+        not saved permanently (no UBX-CFG-CFG), so a power cycle or a new module just returns to the defaults;
+        tested with the tool `tools/gps_passthrough/` (keys `m` / `d`, data rate in B/s);
+      - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
+- [ ] **Show only fresh data on the `akt:` line** (`display.cpp`): print the position only if
+      `gps.location.isValid() && gps.location.age() < 2000`, otherwise dashes.
+- [ ] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
+      on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
+
+#### 4a. Clock resync from GPS
+Observed in the past: the display showed "serizeni pred 40 dni" (last RTC resync 40 days ago), although the RTC
+should be set from GPS regularly; after a reset the GPS and the clock synced immediately.
+The rules in `gps.cpp` `gpsSync()` (HDOP from GGA; GPS screen shows `199/hdop − 1` %):
+
+| HDOP | GPS screen | RTC is set |
+|---|---|---|
+| better than the best stored ever | — | immediately (forced) |
+| < 2 | ≥ 98 % | every hour |
+| 2–4 | 48–98 % | only after a restart or ≥ 7 days (168 h) after the last resync |
+| 4–50 | 3–48 % | **never** — except when the RTC year is 2000 (after a config/RTC reset) |
+| > 80 or no fix | — | never |
+
+In addition GPS time and date must be fresh (age < 1 s), otherwise "GPS time not valid" and nothing is set.
+Two possible causes:
+- **A) Permanently poorer reception, HDOP ≥ 4** (likely in a metal switchboard): there is no fallback for
+  HDOP 4–50, the "after 7 days" rule applies only to HDOP < 4 → the RTC is never set. A long SEL press
+  (config + RTC reset → RTC year 2000, position unknown) accepts HDOP < 50 → everything synced at once.
+  A plain reset / power cycle would not help here (after a restart HDOP < 4 is required too).
+- **B) The GPS stopped delivering fresh data** (module hung, lost fix and can't get it back, stopped sending):
+  TinyGPS++ keeps the last HDOP valid forever (`isValid()` never clears), but time/date get old → every second
+  ends with "GPS time not valid". Only a power cycle helps (it resets the GPS module too) — the reset button
+  and SEL reset don't, the GPS stays powered.
+- Next time before resetting: GPS screen < 48 % → A; 0 satellites / frozen values or diagnostic screen GPS FAIL
+  (< 100 chars per 10 s or more failed than passed checksums) → B. And note which reset helped
+  (SEL long press / reset button / power cycle).
+- Impact is small: DS3231 drifts ±2 ppm ≈ max. 7 s in 40 days, switching kept working, just unverified.
+- [ ] **Fallback for poorer reception:** if the last resync is ≥ 7 days old, accept also HDOP < 10 (or even < 50)
+      for the time, as `setTime = 1` ("set if necessary", only if the difference is ≥ 3 s). HDOP matters for the
+      position, the time from any valid fix is accurate far below 1 s. Keep the strict limits for the position.
+- [ ] **Freshness check for HDOP too:** use `gps.hdop.age() < 2000` (and `gps.satellites.age()`), not only
+      `isValid()`, so a stale HDOP from a dead GPS isn't taken as current.
+- [ ] Show a warning on the display when the last resync is older than e.g. 8 days (instead of only the number).
+
+#### 4b. GPS module reset when no valid sentences arrive
+The NEO-6M can be reset by the binary command **UBX-CFG-RST** ([NEO-6M_protocol.pdf](docs/NEO-6M_protocol.pdf)
+ch. 7 Forcing a Receiver Reset, ch. 31.19 CFG-RST): `resetMode` 0x00 = hardware reset by the module's watchdog
+("equivalent to pulling the Reset signal"), 0x01 = controlled software reset; `navBbrMask` 0x0000 = hot start
+(keeps ephemeris, fastest fix), 0x0001 = warm start, 0xFFFF = cold start (clears everything, fix ≥ 30 s).
+Bytes incl. checksum (send with `ss.write(buf, 12)`):
+```
+hot start  + HW reset:  B5 62 06 04 04 00 00 00 00 00 0E 64
+hot start  + SW reset:  B5 62 06 04 04 00 00 00 01 00 0F 66
+cold start + HW reset:  B5 62 06 04 04 00 FF FF 00 00 0C 5D
+```
+After any reset the module returns to its default config (all NMEA sentences) → send the `$PUBX,40` config again.
+Limit: works only while the module still processes commands on its UART — a completely frozen module needs a power
+cycle (RESET_N pin is not available on the usual GY-NEO6MV2 boards; possible HW option: switch the GPS supply from
+an Arduino pin with a P-MOSFET).
+- [ ] **GPS watchdog:** if **no sentence passed the checksum for 60 s**, send "hot start + HW reset", after ~1 s
+      send the `$PUBX,40` config again. Normally ≥ 2 valid sentences per second arrive even without a fix (the module
+      sends sentences with empty fields), and it starts sending < 1 s after a reset → 60 s is a safe margin.
+      Use `gps.passedChecksum()` — already sampled per 10 s in `gpsSync()` → 6 periods in a row with no increase.
+      Back-off: next reset not sooner than 5 min; after 3 resets without success try "cold start + HW reset";
+      if it still sends nothing, it's frozen or a wiring problem → show GPS FAIL, only a power cycle helps.
+- [ ] Optional, gentler: valid sentences arrive but **no fix for a long time** (RMC status `V`, e.g. > 30 min)
+      although there was a fix before → "warm start + HW reset", at most once per few hours (a cold/warm
+      acquisition in a metal box can take minutes; no fix may also just be bad reception — not a module fault).
+- [ ] Count GPS resets (RAM counter since start) and show them on the diagnostic screen.
+- [ ] Add reset keys to `tools/gps_passthrough` (hot / cold start) to see how fast the module gets a fix again.
+
+### 5. Watchdog & diagnostics
+- [ ] Watchdog during run: `wdt_enable(WDTO_8S)` in `setup()`, `wdt_reset()` in `loop()`
+      (nano_new = Optiboot handles WDT reset fine).
+- [ ] Record the reset cause: Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
+      so the sketch can't see WDRF. Use WDT "interrupt + reset" mode: in the WDT ISR write to internal EEPROM
+      (the ATmega328P's own 1 KB EEPROM via `<avr/eeprom.h>` — independent of I²C; currently unused,
+      config lives in the external AT24C32 at 0x57; use `eeprom_update_*`, only on reset, never in `loop()`)
+      "watchdog", a counter and the current program phase (variable updated in `loop()`: RTC read, LCD write, GPS…),
+      so it shows *where* it hung. Show it on the display / serial after restart.
+      (Simpler alternative: `.noinit` RAM marker — survives WDT/soft reset, not power loss.)
+- Keep the switch delay after every start (power-up or watchdog reset) — do NOT switch on immediately.
+  The delay (`switchTimeDelay`, countdown via `millis()` in `checkSwitch()`) exists to stagger several
+  timers switching different lighting circuits (e.g. +15 s per timer), so they don't all switch at once
+  and trip the breakers — both at the switching moment and after a power outage. During a reset the pins
+  float and the active-LOW relay drops anyway, so an immediate switch-on wouldn't prevent the blink.
+
+### 6. Possible features
+- [ ] **Compile-time feature switches** (`#define` / `build_flags`), so each build contains only the features
+      a given installation needs — saves flash on single-timer installations:
+      - `SWITCH_DELAY` — the switch delay (ZPOŽDĚNÍ) for staggering several timers in one switchboard.
+        Not used in current installations (always one timer per switchboard).
+        **Measured 2026-12-24** (same sources built with/without `-D SWITCH_DELAY`):
+        29502 → 28994 B flash (**−508 B**), 1649 → 1634 B RAM (−15 B).
+        Places to wrap in `#ifdef SWITCH_DELAY` (10 spots, prototype done in a temp copy):
+        `switch.cpp` (countdown in `checkSwitch()` — `newSwitchState`, `switchDelayStartTS`, `millis()`;
+        without it the relay switches as soon as the desired state changes; delay term in `timeToSwitch()`),
+        `gps.cpp` (`+ TimeSpan(config.switchTimeDelay)` for the displayed local times, 2×),
+        `buttons.cpp` (+/− on screen 0x12), `display.cpp` ("zpozdeni" sub-screen + `0x12` in `screenSequence`).
+        Keep `config.switchTimeDelay` in `Config_s` → EEPROM layout unchanged, no config reset.
+        Without the delay, the front panel label shouldn't show the ZPOŽDĚNÍ line.
+      - `SEPARATE_OFF_ALTITUDE` — the separate switch-OFF sun altitude below, if implemented.
+      - `LCD_UTF8` — UTF-8 output via the library's `lcd.println()` (needed only for texts with diacritics).
+        Without it the raw ASCII output from section 2b is used (**measured −604 B flash**). Only the two
+        helpers in `display.cpp` change, the rest of the code calls `lcdHome()` / `lcdLine(buf)` either way:
+        ```cpp
+        #ifdef LCD_UTF8
+          static void lcdHome() { lcd.home(); }
+          static void lcdLine(const char * buf) { lcd.println(buf); }   // UTF-8 decode + line handling
+        #else
+          static uint8_t lcdRow = 0;
+          static void lcdHome() { lcdRow = 0; }
+          static void lcdLine(const char * buf) { /* LCDI2C::setCursor + 20× LCDI2C::write, see 2b */ }
+        #endif
+        ```
+        Note: diacritics also need a suitable language class of LCDI2C_Multilingual (LCDI2C_Generic is ASCII
+        + basic symbols only) and custom characters on the HD44780 — more flash; not needed today.
+      - Selected per installation in `platformio.ini`, e.g.
+        ```ini
+        [env:nano_new]            ; single timer in the switchboard
+        build_flags =
+        [env:nano_multi]          ; several timers side by side → staggered switching
+        extends = env:nano_new
+        build_flags = -D SWITCH_DELAY
+        ```
+        (`DEBUG_SERIAL` from section 2a fits the same scheme.)
+- [ ] **Separate sun altitude for switch-ON and switch-OFF** (SLUNCE ZAP / SLUNCE VYP).
+      Observation: with −2.5° the evening switch-on feels right, but the morning switch-off feels late.
+      The code is symmetric (`gps.cpp` uses the same `SUNRISESET_STD_ALTITUDE + switchSunAltitude_x10/10`
+      for sunset ~line 496 and sunrise ~line 537), so it's perception (eyes dark-adapted in the morning,
+      different sky/horizon in the east) — twilight switches often have two thresholds for this reason.
+      - Prefer an altitude over a time offset: a fixed number of minutes means a different light level
+        across the year (at 50° N the sun near the horizon moves 1° in ≈ 6.2 min at the equinoxes,
+        ≈ 7.9 min at the solstices).
+      - Keep ZPOŽDĚNÍ (`switchTimeDelay`) unchanged — it staggers several timers (see section 5),
+        it's not a light offset.
+      - Changes: new `config.switchOffSunAltitude_x10` (EEPROM layout changes → config resets once,
+        or migrate: copy the current value to both); use it in `gps.cpp` for the sunrise / switch-off
+        calculation incl. the NaN branch; one more setting in `buttons.cpp` + `display.cpp`;
+        front panel label: two lines instead of "SLUNCE = …". A few tens of bytes of flash.
+      - To switch off earlier in the morning, set a LOWER OFF altitude (e.g. −3.5°); 1° ≈ 6–8 min.
+- [ ] Front panel label: the drawing measures the angle to the sun's centre, but the setting is relative
+      to the official sunset/sunrise (upper limb on the horizon incl. refraction = centre at −0.833°;
+      −2.5° setting = centre at −3.33°). Fix the drawing (line to the upper limb, or text
+      "0° = západ/východ slunce" instead of "horizont 0°"); keep the calculation as is.
+      Interpreting the value as the centre altitude would switch ON 5–6.5 min earlier and OFF 5–6.5 min later.
+- [ ] **`printFloat`: print NaN / ±Inf** (debug safety net). Both checks are commented out in `print.cpp`
+      (decided 2026-12-25). Today's callers — lat/lon, sun altitude — are always finite, so nothing is lost
+      in normal operation. The NaN check was originally added (commit `05a26c5`) for the debug prints of
+      `sunset`/`sunrise` in `gps.cpp` (now commented out): SolarCalculator returns NaN when the sun doesn't
+      reach the set altitude that day (polar night/day; at 50° N below ~−16.5° in June, above ~+16.5° in
+      December). Without the check a NaN/Inf prints garbage digits → **re-enable it together with those
+      debug prints.** (The NaN handling in `calculateSwitchTimes` / `hoursToDateTime` is separate and stays.)
+      **Measured 2026-12-25** (with `-mcall-prologues`, against the build without any check, 28678 B / 1645 B):
+      | variant | flash | RAM |
+      |---|---|---|
+      | NaN only (the commented-out `isnan` block) | +34 B | +4 B |
+      | NaN + ±Inf, two separate blocks (as commented out) | +130 B | +14 B |
+      | **NaN + ±Inf, one combined test** (below) | **+82 B** | +14 B |
+      ```cpp
+      if (!isfinite(value))
+          return printString(buf, isnan(value) ? "NaN" : value < 0 ? "-Inf" : "+Inf", reserve, trailingZero);
+      ```
+      A finite value passes a single test, and there is one early exit instead of two. The RAM is the string
+      literals (`"NaN"`, `"-Inf"`, `"+Inf"`) — gone once `printString` reads from flash (section 2a, display
+      strings out of RAM). Could also be wrapped in `#ifdef DEBUG_SERIAL` (section 2a).
