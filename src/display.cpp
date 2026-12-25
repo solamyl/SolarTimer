@@ -185,7 +185,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
 
     if (subScreen == 1) {
         printString(buf, "slunce", 0, false);
-        printFloat(buf + 7, config.switchSunAltitude_x10 / 10.0, 1, true, 6, false);
+        printFixed(buf + 7, config.switchSunAltitude_x10, 1, true, 6, false); // x10 integer, no float
         printString(buf + 14, "stupne", 0, false);
         //printFloat(buf + 9, config.switchSunAltitude_x10 / 10.0, 1, true, 7, false);
         //printString(buf + 17, "st.", 0, false);

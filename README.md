@@ -127,6 +127,7 @@ Memory saving (2026-12-25): **−1538 B flash, −18 B RAM**. All display lines 
   vtable `LCDI2C_Generic` links `LCDI2C_UTF8::getCharacter` (522 B), `nextWordLength` (138 B) and
   `GenericROMLetters` (48 B) even if they are never called. `LCDI2C` is the original LiquidCrystal_I2C renamed —
   replacing the library by a plain I²C LCD library would save nothing more.
+- Tested on the real display 2026-12-25 (UTF-8 and switch delay off): all screens show correctly.
 - Display texts must stay plain ASCII. A special character can be written by its code in the HD44780 character ROM
   (e.g. `°` = `0xDF` in the common A00 ROM — not verified on this display).
 - Switch `FEATURE_LCD_UTF8` brings the UTF-8 output back (only for texts with diacritics; they would also need a
@@ -137,6 +138,24 @@ Memory saving (2026-12-25): **−1538 B flash, −18 B RAM**. All display lines 
   | `FEATURE_LCD_UTF8` on (= code before 2026-12-25) | 28666 B | 1645 B |
   | off, `lcd` still `LCDI2C_Generic` | 28168 B (−498 B) | 1646 B |
   | **off, `lcd` = `LCDI2C`** (default) | **27128 B (−1538 B)** | **1627 B (−18 B)** |
+
+### Number formatting (`print.cpp`)
+One formatter for all number output (2026-12-25: **−214 B flash, −12 B RAM**, 26628 → 26414 B):
+- `printPadded()` — the common tail (right-align to `reserve`, copy, terminate) of `printFixed`, `printString` and
+  `printDelay` (it was repeated 4×).
+- `printFixed(buf, long value, decimals, …)` prints `value / 10^decimals` — one digit loop filling the buffer from the
+  end (no reversing), inserts the decimal point after `decimals` digits, always at least `0` before it.
+  `printInt` is a one-line wrapper; "×10" integers are printed directly without float (sun altitude:
+  `printFixed(buf, config.switchSunAltitude_x10, 1, …)`).
+- `printFloat` splits off the integer part, scales only the fraction by 10^precision (exact subtraction, the fraction
+  < 1 keeps full float precision), rounds half up and calls `printFixed`. Scaling the whole value instead
+  (e.g. 96.888046 × 10000 ≈ 968880, float32 step 0.0625 there) put the last digit off by one in ~4 % of lat/lon
+  values — don't "simplify" it back. Checked against the old code (float32 emulation): ints (whole int16 range) and
+  sun altitude identical; lat/lon now round correctly more often (wrong vs exact decimal rounding: old 529,
+  new 12 of 40 000 random values — only near-exact halves, ±1 in the 4th decimal ≈ 11 m); `-0.0000` → `0.0000`.
+- `printDelay` — table of units in flash (`86400/3600/60/1` + `"dnihodminsec"`) instead of 4 branches;
+  output identical (checked 0–200 000 s).
+- `printDate` / `printTime` share `put2()` (2 digits with leading zero).
 
 ### Switch delay
 The switch delay ZPOŽDĚNÍ (`config.switchTimeDelay`, seconds) staggers several timers switching different lighting
@@ -179,7 +198,7 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 86.7 % (2026-12-25), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 86.0 % (2026-12-25), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -200,10 +219,10 @@ Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware
 Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
 RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
 rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
-Now (2026-12-25): flash 26628 B (86.7 %), RAM 1612 B (78.7 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
-switch delay off) are in [Implementation notes](#implementation-notes).
-- [ ] **Test on the real device** after the done steps: all screens (raw ASCII LCD output, incl. "ZAPNUTI ZA"),
-      relay switching without the delay.
+Now (2026-12-25): flash 26414 B (86.0 %), RAM 1600 B (78.1 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
+switch delay off, one number formatter) are in [Implementation notes](#implementation-notes).
+- [ ] Relay switching without the delay — confirm at a real switch-on/off (screens already tested 2026-12-25).
+- [ ] Check the screens after the new number formatter (lat/lon, sun altitude, "serizeni pred", "doba behu").
 
 #### 2a. Build configuration & strings (low effort)
 - [ ] **Switchable debug output** (biggest flash saving, est. 2–3 KB): 217 `Serial.print*` calls.
@@ -232,24 +251,7 @@ switch delay off) are in [Implementation notes](#implementation-notes).
       (must be in `platformio.ini`, the core doesn't see `globals.h`).
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
 
-#### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 1.3–2.2 KB flash in total)
-- [ ] **One number formatter** (est. 500–700 B): `print.cpp` `printInt`/`printFloat`/`printString`/`printDelay`
-      repeat the same pad/copy/terminate tail; `printFloat` (496 B) uses float digit loop but only 1 or 4 decimals
-      are needed → integer `printFixed(buf, long v, decimals, sign, reserve, …)`; sun altitude straight from
-      `switchSunAltitude_x10`. `printDelay` (ms and s variants, 4 unit branches each) → table loop
-      `{86400, 3600, 60, 1}` + `"dni\0hod\0min\0sec"`.
-      **Measured 2026-12-25** (temp copy, `printDelay` not touched yet):
-      - `printFixed(buf, long v, int8_t decimals, …)` = old `printInt` digit loop + `if (--decimals == 0) '.'`;
-        `printInt` → one-line wrapper, `printFloat` → `×10` per decimal, round half away from zero, call
-        `printFixed` (int and float printing 720 → 540 B): **−180 B**.
-      - sun altitude `printFixed(buf + 7, config.switchSunAltitude_x10, 1, true, 6, false)`: another −24 B.
-      - dropping the `isnan()` check in `printFloat`: another −50 B — already done (commented out,
-        see `printFloat` NaN/Inf in [Possible features](#6-possible-features)).
-      - Total −254 B incl. the NaN check (≈ −204 B still to gain). Rewriting only `printFloat` to integer digits saved
-        nothing (+8 B): its size is mostly 18 pushes + 2× 18 pops (two exits) and the float calls are cheap —
-        the gain is in sharing the code.
-      - Output checked against the old code (float32 emulation): identical, except `-0.0000` → `0.0000` and
-        exact halves now round correctly (`2.25` → `2.3`, old printed `2.2`).
+#### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 0.8–1.4 KB flash in total)
 - [ ] **Sun event calculation** (est. 400–600 B, medium risk): `gps.cpp` `calculateSwitchTimes` has mirrored
       ON/OFF blocks (NaN fallback `transit ± 12`, `+switchTimeDelay`, `localDateTime`, print) → one helper
       `sunEvent(day, alt, rise, utc, local)`; `hoursToDateTime(h, y, m, d)` → `hoursToDateTime(h, const DateTime& day)`
@@ -269,7 +271,6 @@ switch delay off) are in [Implementation notes](#implementation-notes).
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp`), `commitConfig()` (`updateCrc(); saveData();`), `rtcDateValid()` (same check in
       `rtcCurrentTime()` and `testRtc()`).
-- [ ] `printDate`/`printTime` shared `put2()` helper (est. 60–100 B).
 - [ ] `TZ_offset`/`DST_offset` as `constexpr`, `DateTime::daysInMonth` + `screenSequence` to PROGMEM (~25 B RAM).
 - Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
   `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
