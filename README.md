@@ -90,6 +90,80 @@ Local copies in [docs/](docs/), originals on the web:
 ## User's manual
 TODO TOO
 
+## Implementation notes
+Things already done that are worth knowing when changing the code later.
+
+### Compile-time features
+Optional parts of the program are switched by a `#define` in the features section at the top of `src/globals.h`
+(comment out = off, uncomment = on); each switch has a comment with its consequences there. Keep them in that one
+place — setting them per env in `platformio.ini` (`build_flags = ${env.build_flags} -D FEATURE_…`) would work but
+isn't used. Exception: options of the Arduino core (e.g. `SERIAL_TX_BUFFER_SIZE`) must be in `build_flags`,
+the core is compiled separately and never sees the project headers.
+
+| Switch | Default | What it does | Saving when off |
+|---|---|---|---|
+| `FEATURE_LCD_UTF8` | off | UTF-8 LCD output (see [LCD output without UTF-8](#lcd-output-without-utf-8)) | 1538 B flash, 18 B RAM |
+| `FEATURE_SWITCH_DELAY` | off | switch delay ZPOŽDĚNÍ (see [Switch delay](#switch-delay)) | 520 B flash, 15 B RAM |
+
+### Build options
+- **`-mcall-prologues`** (2026-12-25: 29502 → 28712 B, **−790 B flash**, RAM unchanged, no code change):
+  `build_flags = -mcall-prologues` in `platformio.ini` `[env]` (Arduino IDE would need `platform.local.txt`,
+  not set up). Functions that save many registers call the shared `__prologue_saves__` /
+  `__epilogue_restores__` (libgcc, already linked by the libraries) instead of inline 18× `push` / 18× `pop`.
+  Cost: a few cycles per call — irrelevant here. Also removes most of the cost of an early `return`
+  (e.g. the `isnan()` check in `printFloat`: each exit had its own 18× `pop` because `return printString(…)` is a
+  tail call = `jmp`, the normal exit is `ret`; not a jump-distance problem — `rjmp` reaches ±4 KB).
+  `-fno-optimize-sibling-calls` was worse (+14 B).
+- An env with its own `build_flags` must start with `${env.build_flags}`, otherwise it drops `-mcall-prologues`.
+
+### LCD output without UTF-8
+Memory saving (2026-12-25): **−1538 B flash, −18 B RAM**. All display lines are ASCII padded to 20 chars, yet the
+18× `lcd.println(buf)` in `display.cpp` went through `LCDI2C_UTF8::println` (UTF-8 decoding, word wrap).
+- Now `display.cpp` writes the lines through two helpers: `lcdHome()` (row = 0) and `lcdLine(buf)` =
+  `lcd.setCursor(0, row++)` + 20× `lcd.write(c)` (pads with spaces after the string end).
+  The cursor is set for every row — rows of the 20×4 display are not consecutive in DDRAM;
+  `Print::write(buf, len)` is hidden in `LCDI2C` → write per char.
+- `lcd` is the plain `LCDI2C` base class (typedef `LcdDisplay` in `globals.h`), not `LCDI2C_Generic`: through the
+  vtable `LCDI2C_Generic` links `LCDI2C_UTF8::getCharacter` (522 B), `nextWordLength` (138 B) and
+  `GenericROMLetters` (48 B) even if they are never called. `LCDI2C` is the original LiquidCrystal_I2C renamed —
+  replacing the library by a plain I²C LCD library would save nothing more.
+- Display texts must stay plain ASCII. A special character can be written by its code in the HD44780 character ROM
+  (e.g. `°` = `0xDF` in the common A00 ROM — not verified on this display).
+- Switch `FEATURE_LCD_UTF8` brings the UTF-8 output back (only for texts with diacritics; they would also need a
+  matching language class of LCDI2C_Multilingual and custom characters on the HD44780 — more flash).
+
+  | Variant | Flash | RAM |
+  |---|---|---|
+  | `FEATURE_LCD_UTF8` on (= code before 2026-12-25) | 28666 B | 1645 B |
+  | off, `lcd` still `LCDI2C_Generic` | 28168 B (−498 B) | 1646 B |
+  | **off, `lcd` = `LCDI2C`** (default) | **27128 B (−1538 B)** | **1627 B (−18 B)** |
+
+### Switch delay
+The switch delay ZPOŽDĚNÍ (`config.switchTimeDelay`, seconds) staggers several timers switching different lighting
+circuits in one switchboard (e.g. +15 s per timer), so they don't all switch at once and trip the breakers —
+both at the switching moment and after a power outage. It is applied after every start too (power-up or
+watchdog reset) — do NOT switch on immediately after a start; during a reset the pins float and the active-LOW
+relay drops anyway, so an immediate switch-on wouldn't prevent the blink. It is not a light offset
+(for that see the separate ON/OFF sun altitude in [Possible features](#6-possible-features)).
+- Not used in current installations (always one timer per switchboard) → `FEATURE_SWITCH_DELAY` is off by default
+  (2026-12-25: on 27148 B / 1627 B, off 26628 B / 1612 B → **−520 B flash, −15 B RAM**).
+  Off = the relay switches right at the computed time (same as on with delay 0 s), no "zpozdeni" screen.
+- Wrapped in `#ifdef FEATURE_SWITCH_DELAY`: `switch.cpp` (countdown in `checkSwitch()` — `newSwitchState`,
+  `switchDelayStartTS`, `millis()`; delay term in `timeToSwitch()`; both branches end in `setSwitch()`),
+  `gps.cpp` (`+ TimeSpan(config.switchTimeDelay)` for the displayed local times, 2×),
+  `buttons.cpp` (+/− on screen 0x12), `display.cpp` ("zpozdeni" sub-screen + `0x12` in `screenSequence`).
+- `config.switchTimeDelay` stays in `Config_s` → EEPROM layout unchanged, the config stays valid when switching the
+  feature (with the feature off the stored value is kept but ignored).
+
+### Hardware (done)
+- RC snubber directly on the contactor coil terminals A1–A2: ready-made RC absorber module
+  (RC + varistor, AC/DC 5–400 V, GME) on A1–A2, wires 10–15 cm (terminals on opposite sides).
+  Values if built discretely: 100 Ω / 0.5–1 W + 100–150 nF X2 275 V~ (220–470 nF for a big contactor).
+  NOT across the relay contacts (~7 mA leakage → contactor may hum / not release).
+  See [docs/contactor_rc_snubber.svg](docs/contactor_rc_snubber.svg) (source [py](docs/contactor_rc_snubber.py)).
+- I²C pull-ups 4.7k on both SDA and SCL (2026-12-25, was 10k on SDA only; I²C at 5 V / ~100 pF allows ~1.5–12 kΩ —
+  [UM10204](docs/UM10204.pdf) §7.1 Pull-up resistor sizing, limits in §6.1). Wiring diagram Rev. 3.
+
 ## Known issues & planned changes
 
 ### Freeze after switching the lights off (2026-12)
@@ -105,24 +179,17 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full (88.3 % after `-mcall-prologues` + no UTF-8, 2026-12-25), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 86.7 % (2026-12-25), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
 6. [Watchdog & diagnostics](#5-watchdog--diagnostics) — last resort + find out *where* it hung.
-7. [Possible features](#6-possible-features) — compile-time feature switches (SWITCH_DELAY −508 B, FEATURE_LCD_UTF8 done −1538 B), separate ON/OFF sun altitude, label fix.
+7. [Possible features](#6-possible-features) — separate ON/OFF sun altitude, front panel label fixes, `printFloat` NaN/Inf.
 
 ---
 
 ### 1. Hardware
-- [x] RC snubber directly on the contactor coil terminals A1–A2 — done: ready-made RC absorber module
-      (RC + varistor, AC/DC 5–400 V, GME) on A1–A2, wires 10–15 cm (terminals on opposite sides).
-      Values if built discretely: 100 Ω / 0.5–1 W + 100–150 nF X2 275 V~ (220–470 nF for a big contactor).
-      NOT across the relay contacts (~7 mA leakage → contactor may hum / not release).
-      See [docs/contactor_rc_snubber.svg](docs/contactor_rc_snubber.svg) (source [py](docs/contactor_rc_snubber.py)).
-- [x] I²C pull-ups 4.7k on both SDA and SCL (done 2026-12-25, was 10k on SDA only; I²C at 5 V / ~100 pF allows ~1.5–12 kΩ —
-      [UM10204](docs/UM10204.pdf) §7.1 Pull-up resistor sizing, limits in §6.1).
-      Wiring diagram updated (Rev. 3).
+Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware (done)](#hardware-done).
 - [ ] 25 cm cables to the front panel (~25 pF, far below the 400 pF limit, [UM10204](docs/UM10204.pdf) §6.1; for much longer cables
       see §7.2 / §7.2.3 bus buffers): twist SDA with GND and SCL with VCC (or use UTP cable),
       100 nF between VCC and GND at the display, route them away from 230 V wires.
@@ -133,16 +200,12 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
 RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
 rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
+Now (2026-12-25): flash 26628 B (86.7 %), RAM 1612 B (78.7 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
+switch delay off) are in [Implementation notes](#implementation-notes).
+- [ ] **Test on the real device** after the done steps: all screens (raw ASCII LCD output, incl. "ZAPNUTI ZA"),
+      relay switching without the delay.
 
 #### 2a. Build configuration & strings (low effort)
-- [x] **`-mcall-prologues`** (done 2026-12-25: 29502 → 28712 B, **−790 B flash**, RAM unchanged, no code change):
-      `build_flags = -mcall-prologues` in `platformio.ini` `[env]` (Arduino IDE: would need `platform.local.txt`,
-      not set up). Functions that
-      save many registers call the shared `__prologue_saves__` / `__epilogue_restores__` (already linked by
-      the libraries) instead of inline 18× `push` / 18× `pop`. Cost: a few cycles per call — irrelevant here.
-      Also removes most of the cost of an early `return` (e.g. the `isnan()` check in `printFloat`: each exit
-      had its own 18× `pop` because `return printString(…)` is a tail call = `jmp`, the normal exit is `ret`;
-      not a jump-distance problem — `rjmp` reaches ±4 KB). `-fno-optimize-sibling-calls` was worse (+14 B).
 - [ ] **Switchable debug output** (biggest flash saving, est. 2–3 KB): 217 `Serial.print*` calls.
       Wrap them in macros that compile to nothing without `DEBUG_SERIAL`:
       ```cpp
@@ -154,8 +217,8 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
         #define DBGLN(x)
       #endif
       ```
-      Two envs in `platformio.ini`: `nano_debug` (`build_flags = -D DEBUG_SERIAL`) for the test setup,
-      `nano_new` without debug output for the real device (USB upload still works — that's the bootloader).
+      Switch `DEBUG_SERIAL` in the features section of `globals.h` ([compile-time features](#compile-time-features)): on for the test setup,
+      off for the real device (USB upload still works — that's the bootloader).
       Optionally per-module switches (`DEBUG_GPS`, `DEBUG_SWITCH`, `DEBUG_RTC`, …) to turn off
       debug output of parts that are already debugged.
 - [ ] **Serial strings out of RAM** (est. ~550 B RAM): string literals are copied to RAM on AVR; none of the
@@ -165,29 +228,11 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
       All callers pass literals → make `printString` read from flash (`strlen_P`/`pgm_read_byte`)
       and call it with `PSTR("…")`; `const char appVersion[] PROGMEM`.
 - [ ] **Smaller Serial buffers** (~100 B RAM): `Serial` object = 157 B incl. 2 × 64 B buffers →
-      `build_flags = -D SERIAL_TX_BUFFER_SIZE=32 -D SERIAL_RX_BUFFER_SIZE=16`.
+      `build_flags = ${env.build_flags} -D SERIAL_TX_BUFFER_SIZE=32 -D SERIAL_RX_BUFFER_SIZE=16`
+      (must be in `platformio.ini`, the core doesn't see `globals.h`).
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
 
-#### 2b. Code de-duplication (code review 2026-12-24; items 1–6 est. 1.8–2.7 KB flash in total)
-- [x] **LCD output without the UTF-8 machinery** (done 2026-12-25, switch `FEATURE_LCD_UTF8` in `globals.h`,
-      off by default): 18× `lcd.println(buf)` in `display.cpp` went through `LCDI2C_UTF8::println`
-      (UTF-8 decoding, word wrap) although all lines are ASCII padded to 20 chars
-      → helpers in `display.cpp`: `lcdHome()` (row = 0) and `lcdLine(buf)` = `lcd.setCursor(0, row++)`
-      + 20× `lcd.write(c)` (pad with spaces after the string end); replaced 4× `lcd.home()` and
-      18× `lcd.println(buf)`. Without the feature `lcd` is the plain `LCDI2C` base class (typedef `LcdDisplay`):
-      with `LCDI2C_Generic` the vtable still links `LCDI2C_UTF8::getCharacter` (522 B), `nextWordLength`
-      (138 B) and `GenericROMLetters` (48 B) even if they are never called.
-      Notes: `Print::write(buf, len)` is hidden in `LCDI2C` → write per char;
-      set the cursor for every row (20×4 rows are not consecutive in DDRAM); display texts must stay ASCII.
-      **Measured 2026-12-25** (with `-mcall-prologues`):
-
-      | Variant | Flash | RAM |
-      |---|---|---|
-      | `FEATURE_LCD_UTF8` on (= previous code) | 28666 B | 1645 B |
-      | off, `lcd` still `LCDI2C_Generic` | 28168 B (−498 B) | 1646 B |
-      | **off, `lcd` = `LCDI2C`** (default) | **27128 B (−1538 B)** | **1627 B (−18 B)** |
-
-      - [ ] Test all screens on the real display before deploying.
+#### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 1.3–2.2 KB flash in total)
 - [ ] **One number formatter** (est. 500–700 B): `print.cpp` `printInt`/`printFloat`/`printString`/`printDelay`
       repeat the same pad/copy/terminate tail; `printFloat` (496 B) uses float digit loop but only 1 or 4 decimals
       are needed → integer `printFixed(buf, long v, decimals, sign, reserve, …)`; sun altitude straight from
@@ -198,12 +243,9 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
         `printInt` → one-line wrapper, `printFloat` → `×10` per decimal, round half away from zero, call
         `printFixed` (int and float printing 720 → 540 B): **−180 B**.
       - sun altitude `printFixed(buf + 7, config.switchSunAltitude_x10, 1, true, 6, false)`: another −24 B.
-      - dropping the `isnan()` check in `printFloat`: another −50 B. Today's callers can't get NaN (lat/lon from
-        GPS or CRC-checked config, sun altitude is an int), **but** the check was added (commit `05a26c5`) for the
-        debug prints of `sunset`/`sunrise` in `gps.cpp` (now commented out): SolarCalculator returns NaN when the
-        sun never reaches the set altitude that day (at 50° N: below ~−16.5° in June, above ~+16.5° in December;
-        the setting allows ±90°). Keep it, or drop it only behind a debug/feature switch.
-      - Total −254 B (−204 B with the NaN check kept). Rewriting only `printFloat` to integer digits saved
+      - dropping the `isnan()` check in `printFloat`: another −50 B — already done (commented out,
+        see `printFloat` NaN/Inf in [Possible features](#6-possible-features)).
+      - Total −254 B incl. the NaN check (≈ −204 B still to gain). Rewriting only `printFloat` to integer digits saved
         nothing (+8 B): its size is mostly 18 pushes + 2× 18 pops (two exits) and the float calls are cheap —
         the gain is in sharing the code.
       - Output checked against the old code (float32 emulation): identical, except `-0.0000` → `0.0000` and
@@ -213,7 +255,7 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
       `sunEvent(day, alt, rise, utc, local)`; `hoursToDateTime(h, y, m, d)` → `hoursToDateTime(h, const DateTime& day)`
       using `DateTime` + `TimeSpan` instead of manual day/hour/minute arithmetic.
       Test around midnight, noon, DST change and the NaN (polar) case.
-- [ ] **Display line building** (est. 250–400 B): 16× `fillUpToN` → `printString` → `println` pattern
+- [ ] **Display line building** (est. 250–400 B): 16× `fillUpToN` → `printString` → `lcdLine` pattern
       → `lineStart(label_P)` / `lineEnd(row)`; diagnostic screen rows as a table `{label, test function}` + loop;
       shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
 - [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
@@ -231,8 +273,6 @@ rebuild after each step. Float math for the sun position (SolarCalculator) is ne
 - [ ] `TZ_offset`/`DST_offset` as `constexpr`, `DateTime::daysInMonth` + `screenSequence` to PROGMEM (~25 B RAM).
 - Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
   `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
-- Only if still short: replace LCDI2C_Multilingual by a plain I²C LCD library (est. ~1 KB more) — display texts
-  are ASCII only and the code uses just `init`, `backlight/noBacklight`, `home`, `setCursor`, `println`.
 
 ### 3. I2C robustness
 - [ ] **Read the RTC once per second, not on every `loop()` pass**: `rtc.refresh()` at `main.cpp:134` runs
@@ -372,43 +412,10 @@ an Arduino pin with a P-MOSFET).
       "watchdog", a counter and the current program phase (variable updated in `loop()`: RTC read, LCD write, GPS…),
       so it shows *where* it hung. Show it on the display / serial after restart.
       (Simpler alternative: `.noinit` RAM marker — survives WDT/soft reset, not power loss.)
-- Keep the switch delay after every start (power-up or watchdog reset) — do NOT switch on immediately.
-  The delay (`switchTimeDelay`, countdown via `millis()` in `checkSwitch()`) exists to stagger several
-  timers switching different lighting circuits (e.g. +15 s per timer), so they don't all switch at once
-  and trip the breakers — both at the switching moment and after a power outage. During a reset the pins
-  float and the active-LOW relay drops anyway, so an immediate switch-on wouldn't prevent the blink.
+- After a watchdog reset keep the normal start (with `FEATURE_SWITCH_DELAY` incl. the delay) — do NOT switch on
+  immediately, see [Switch delay](#switch-delay).
 
 ### 6. Possible features
-- [ ] **Compile-time feature switches** (`#define` / `build_flags`), so each build contains only the features
-      a given installation needs — saves flash on single-timer installations:
-      - `SWITCH_DELAY` — the switch delay (ZPOŽDĚNÍ) for staggering several timers in one switchboard.
-        Not used in current installations (always one timer per switchboard).
-        **Measured 2026-12-24** (same sources built with/without `-D SWITCH_DELAY`):
-        29502 → 28994 B flash (**−508 B**), 1649 → 1634 B RAM (−15 B).
-        Places to wrap in `#ifdef SWITCH_DELAY` (10 spots, prototype done in a temp copy):
-        `switch.cpp` (countdown in `checkSwitch()` — `newSwitchState`, `switchDelayStartTS`, `millis()`;
-        without it the relay switches as soon as the desired state changes; delay term in `timeToSwitch()`),
-        `gps.cpp` (`+ TimeSpan(config.switchTimeDelay)` for the displayed local times, 2×),
-        `buttons.cpp` (+/− on screen 0x12), `display.cpp` ("zpozdeni" sub-screen + `0x12` in `screenSequence`).
-        Keep `config.switchTimeDelay` in `Config_s` → EEPROM layout unchanged, no config reset.
-        Without the delay, the front panel label shouldn't show the ZPOŽDĚNÍ line.
-      - `SEPARATE_OFF_ALTITUDE` — the separate switch-OFF sun altitude below, if implemented.
-      - [x] `FEATURE_LCD_UTF8` — **done 2026-12-25**, `#define` at the top of `globals.h` (commented out = off).
-        On: `lcd` is `LCDI2C_Generic` and lines go through the library's `lcd.println()` (UTF-8 decoding,
-        needed only for texts with diacritics). Off: `lcd` is the plain `LCDI2C` and the raw ASCII output
-        from section 2b is used (**measured −1538 B flash, −18 B RAM**). Only the two helpers `lcdHome()` /
-        `lcdLine(buf)` in `display.cpp` and the `LcdDisplay` typedef in `globals.h` depend on the switch.
-        Note: diacritics also need a suitable language class of LCDI2C_Multilingual (LCDI2C_Generic is ASCII
-        + basic symbols only) and custom characters on the HD44780 — more flash; not needed today.
-      - Selected per installation in `platformio.ini`, e.g.
-        ```ini
-        [env:nano_new]            ; single timer in the switchboard
-        build_flags =
-        [env:nano_multi]          ; several timers side by side → staggered switching
-        extends = env:nano_new
-        build_flags = -D SWITCH_DELAY
-        ```
-        (`DEBUG_SERIAL` from section 2a fits the same scheme.)
 - [ ] **Separate sun altitude for switch-ON and switch-OFF** (SLUNCE ZAP / SLUNCE VYP).
       Observation: with −2.5° the evening switch-on feels right, but the morning switch-off feels late.
       The code is symmetric (`gps.cpp` uses the same `SUNRISESET_STD_ALTITUDE + switchSunAltitude_x10/10`
@@ -417,13 +424,16 @@ an Arduino pin with a P-MOSFET).
       - Prefer an altitude over a time offset: a fixed number of minutes means a different light level
         across the year (at 50° N the sun near the horizon moves 1° in ≈ 6.2 min at the equinoxes,
         ≈ 7.9 min at the solstices).
-      - Keep ZPOŽDĚNÍ (`switchTimeDelay`) unchanged — it staggers several timers (see section 5),
-        it's not a light offset.
+      - Keep ZPOŽDĚNÍ (`switchTimeDelay`) unchanged — it staggers several timers, it's not a light offset
+        (see [Switch delay](#switch-delay)).
       - Changes: new `config.switchOffSunAltitude_x10` (EEPROM layout changes → config resets once,
         or migrate: copy the current value to both); use it in `gps.cpp` for the sunrise / switch-off
         calculation incl. the NaN branch; one more setting in `buttons.cpp` + `display.cpp`;
         front panel label: two lines instead of "SLUNCE = …". A few tens of bytes of flash.
+        Could be a compile-time feature (`FEATURE_SEPARATE_OFF_ALTITUDE`, see [compile-time features](#compile-time-features)).
       - To switch off earlier in the morning, set a LOWER OFF altitude (e.g. −3.5°); 1° ≈ 6–8 min.
+- [ ] Front panel label: remove the ZPOŽDĚNÍ line — the switch delay is off by default since 2026-12-25
+      (keep a variant with it for builds with `FEATURE_SWITCH_DELAY`).
 - [ ] Front panel label: the drawing measures the angle to the sun's centre, but the setting is relative
       to the official sunset/sunrise (upper limb on the horizon incl. refraction = centre at −0.833°;
       −2.5° setting = centre at −3.33°). Fix the drawing (line to the upper limb, or text
@@ -449,3 +459,5 @@ an Arduino pin with a P-MOSFET).
       A finite value passes a single test, and there is one early exit instead of two. The RAM is the string
       literals (`"NaN"`, `"-Inf"`, `"+Inf"`) — gone once `printString` reads from flash (section 2a, display
       strings out of RAM). Could also be wrapped in `#ifdef DEBUG_SERIAL` (section 2a).
+      Today's callers can't get NaN (lat/lon from GPS or CRC-checked config, sun altitude is an int); the setting
+      allows ±90°, so a NaN from SolarCalculator is possible only in the (handled) sun event calculation.

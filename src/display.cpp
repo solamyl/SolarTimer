@@ -36,7 +36,11 @@ uint8_t screenSelector = 0;
 // 2x = gps info
 // 3x = diagnostics
 // 4x = version info
-uint8_t screenSequence[] = {0x11, 0x12, 0x20, 0x30, 0x40};
+uint8_t screenSequence[] = {0x11,
+#ifdef FEATURE_SWITCH_DELAY
+    0x12,
+#endif
+    0x20, 0x30, 0x40};
 
 
 
@@ -186,11 +190,13 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
         //printFloat(buf + 9, config.switchSunAltitude_x10 / 10.0, 1, true, 7, false);
         //printString(buf + 17, "st.", 0, false);
     }
+#ifdef FEATURE_SWITCH_DELAY
     else if (subScreen == 2) {
         printString(buf, "zpozdeni", 0, false);
         printInt(buf + 9, config.switchTimeDelay, false, 7, false);
         printString(buf + 17, "sec", 0, false);
     }
+#endif
     lcdLine(buf);
 
     // ========= LINE 3 - zapad

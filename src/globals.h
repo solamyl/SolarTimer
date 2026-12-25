@@ -17,15 +17,28 @@
 
 // ======== compile-time features ========
 // Comment out / uncomment to leave a feature out of the build or put it in.
-// (Can also be set from platformio.ini: build_flags = -D FEATURE_...)
+// Keep them here (one place). Possible but unused: platformio.ini build_flags = ${env.build_flags} -D FEATURE_...
+
+// ----------
 
 // FEATURE_LCD_UTF8 - LCD output through the UTF-8 machinery of the LCDI2C_Multilingual library
 //   ON:  lcd is LCDI2C_Generic, lines go through lcd.println() (UTF-8 decoding, word wrap).
 //        Needed only for display texts with diacritics (+ a matching language class of the library).
 //   OFF: lcd is the plain LCDI2C base class, lines are written as raw ASCII bytes
-//        (setCursor + write per char). Saves ~600 B flash.
+//        (setCursor + write per char). Saves ~1.5 KB flash, 18 B RAM.
 //        All display texts must be plain ASCII (no diacritics), lines are max 20 chars.
 //#define FEATURE_LCD_UTF8
+
+// ----------
+
+// FEATURE_SWITCH_DELAY - switch delay (ZPOZDENI) for staggering several timers in one switchboard
+//   ON:  the relay switches config.switchTimeDelay seconds after the computed time (also after power-up),
+//        so several timers side by side don't switch at once; screen "zpozdeni" + +/- buttons to set it.
+//   OFF: the relay switches right at the computed time, no "zpozdeni" screen. Saves ~500 B flash.
+//        config.switchTimeDelay stays in Config_s (EEPROM layout unchanged, config stays valid), unused.
+//#define FEATURE_SWITCH_DELAY
+
+// ----------
 
 
 #include <TinyGPSPlus.h>

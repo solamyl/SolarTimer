@@ -90,11 +90,13 @@ void handleButtons()
             if (config.switchSunAltitude_x10 > 900)
                 config.switchSunAltitude_x10 = 900;
         }
+#ifdef FEATURE_SWITCH_DELAY
         else if (scr == 0x12) {
             config.switchTimeDelay += 10;
             if (config.switchTimeDelay > 990)
                 config.switchTimeDelay = 990;
         }
+#endif
     }
 
     // == MINUS ==
@@ -111,10 +113,12 @@ void handleButtons()
             if (config.switchSunAltitude_x10 < -900)
                 config.switchSunAltitude_x10 = -900;
         }
+#ifdef FEATURE_SWITCH_DELAY
         else if (scr == 0x12) {
             config.switchTimeDelay -= 10;
             if (config.switchTimeDelay < 0)
                 config.switchTimeDelay = 0;
         }
+#endif
     }  
 }

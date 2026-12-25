@@ -22,10 +22,12 @@ constexpr int switchPin = 12;
 
 // switch state: true=ON, false=OFF
 bool currentSwitchState = false;
+#ifdef FEATURE_SWITCH_DELAY
 // planned future switch state: true=ON, false=OFF
 bool newSwitchState = false;
 // if currentSwState!=newSwState, then here is the start of the delay period (millis())
 unsigned long switchDelayStartTS;
+#endif
 
 
 
@@ -40,13 +42,29 @@ void initSwitch()
 }
 
 
+// set the relay to the given state: true=ON, false=OFF
+static void setSwitch(bool state)
+{
+    if (state) {
+        Serial.println("*switch ON*");
+        digitalWrite(switchPin, LOW); //lights on
+    }
+    else  {
+        Serial.println("*switch OFF*");
+        digitalWrite(switchPin, HIGH); //lights off
+    }
+    currentSwitchState = state;
+}
+
+
 // check switch status
 void checkSwitch(const DateTime& nowUtc)
 {
-    unsigned long nowTS = millis();
-
     // check for desired state
     bool desiredState = nowUtc >= switchOnTimeUtc && nowUtc < switchOffTimeUtc;
+
+#ifdef FEATURE_SWITCH_DELAY
+    unsigned long nowTS = millis();
 
     // if the switch is switched different than desired
     if (currentSwitchState != desiredState) {
@@ -78,17 +96,14 @@ void checkSwitch(const DateTime& nowUtc)
         unsigned long cfgDelay = static_cast<unsigned long>(config.switchTimeDelay) * 1000ul;
         if (nowTS - switchDelayStartTS >= cfgDelay) {
             // time delay has elapsed
-            if (newSwitchState) {
-                Serial.println("*switch ON*");
-                digitalWrite(switchPin, LOW); //lights on
-            }
-            else  {
-                Serial.println("*switch OFF*");
-                digitalWrite(switchPin, HIGH); //lights off
-            }
-            currentSwitchState = newSwitchState;
+            setSwitch(newSwitchState);
         }
     }
+#else
+    // no delay - switch as soon as the desired state changes
+    if (currentSwitchState != desiredState)
+        setSwitch(desiredState);
+#endif
 
     // inspect real state (LOW=switch is ON)
     Serial.print(digitalRead(switchPin) ? "OFF" : "ON");
@@ -103,12 +118,16 @@ long timeToSwitch(const DateTime& nowUtc, bool state)
 {
     if (currentSwitchState == state)
         return -1; //already switched to the desired state
+#ifdef FEATURE_SWITCH_DELAY
     if (newSwitchState == state && currentSwitchState != state) {
         // the new state is awaited
         long diff = (millis() - switchDelayStartTS) / 1000ul;
         return config.switchTimeDelay - diff;
     }
     long diff = ((state ? switchOnTimeUtc : switchOffTimeUtc) - nowUtc).totalseconds() + config.switchTimeDelay;
+#else
+    long diff = ((state ? switchOnTimeUtc : switchOffTimeUtc) - nowUtc).totalseconds();
+#endif
     return diff;
 }
 

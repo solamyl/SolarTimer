@@ -524,7 +524,11 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
     printDateTime(buf, switchOnTimeUtc);
     Serial.println(buf);*/
 
+#ifdef FEATURE_SWITCH_DELAY
     switchOnTimeLocal = localDateTime(switchOnTimeUtc + TimeSpan(config.switchTimeDelay));
+#else
+    switchOnTimeLocal = localDateTime(switchOnTimeUtc);
+#endif
 
     Serial.print("ON-loc:  ");
     printDateTime(buf, switchOnTimeLocal);
@@ -562,7 +566,11 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
     printDateTime(buf, switchOffTimeUtc);
     Serial.println(buf);*/
 
+#ifdef FEATURE_SWITCH_DELAY
     switchOffTimeLocal = localDateTime(switchOffTimeUtc + TimeSpan(config.switchTimeDelay));
+#else
+    switchOffTimeLocal = localDateTime(switchOffTimeUtc);
+#endif
     
     Serial.print("OFF-loc: ");
     printDateTime(buf, switchOffTimeLocal);
