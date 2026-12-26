@@ -157,6 +157,44 @@ One formatter for all number output (2026-12-25: **−214 B flash, −12 B RAM**
   output identical (checked 0–200 000 s).
 - `printDate` / `printTime` share `put2()` (2 digits with leading zero).
 
+### Sun event calculation (`gps.cpp`)
+`calculateSwitchTimes()` refactored 2026-12-26: **−1210 B flash**, RAM unchanged, 26414 → 25204 B
+(the review estimate was 400–600 B; LTO had inlined the whole function into `main` with 4 call sites of
+`calcSunriseSunset` — 9 parameters each, floats passed by copying — 2 mirrored NaN blocks and 6
+`hoursToDateTime` calls with year/month/day splitting).
+- `sunEvent(day, what, altitude)` — `what` = 0 solar noon (transit), 1 sunrise, 2 sunset, 3 solar midnight
+  after the noon (noon + 12 h); one `calcSunriseSunset` call, returns UTC. NaN (the sun doesn't reach the
+  altitude, polar areas) → fallback; `altitude > SUNRISESET_STD_ALTITUDE` is the same as the old
+  `switchSunAltitude_x10 > 0`:
+  - higher altitude → solar noon: ON today's noon, OFF tomorrow's noon = all day ON;
+  - lower altitude → ON = the solar midnight after `swOnDay`'s noon, OFF (sunrise) = the solar midnight of the
+    previous day, i.e. also of `swOnDay` (recursive `sunEvent(day − 1 day, 3, …)`) → exactly the same second,
+    empty interval = all day OFF. Fixed 2026-12-26 (+82 B): before, OFF = noon(`swOffDay`) − 12 h, which differs by
+    the daily shift of solar noon; when noon moves later (end of December ~+30 s/day, end of June ~+13 s/day) the
+    relay switched on for those seconds at midnight (at 50° N in June with settings below ~−16°).
+  The KNOWN BUG comment (wrong for real polar day/night) moved there.
+- `calculateSwitchTimes()`: `swOnDay` = today's solar noon (one day back if before noon), `swOffDay` = +1 day;
+  4× `sunEvent`: official sunset/sunrise for the display, switch ON/OFF with the set altitude.
+  5 calculations instead of 4 — irrelevant, it runs once per hour.
+- `hoursToDateTime(h, const DateTime& day)` = midnight of `day` + `TimeSpan(round(h × 3600))`, `h` may be
+  < 0 or ≥ 24. Fixes an old bug: a time rounded up to 24:00:00 gave 00:00 of the same day.
+  Rounding `+0.5` then truncation toward zero is off by 1 s for negative `h`, which no longer occurs in CZ
+  (sunrise/sunset 3–19 h UTC, midnight ≈ 23 h UTC; the all-day-OFF fallback no longer uses noon − 12 h) — only far
+  east (sunrise in UTC on the previous day). Exact rounding `(h < 0 ? -0.5 : 0.5)` costs 42 B — not worth it,
+  the display shows minutes and the SolarCalculator result itself is accurate to tens of seconds.
+- Behaviour change only in the polar case: the displayed official sunset/sunrise shows the fallback
+  (≈ midnight) instead of `DateTime()`.
+- **Re-calculation exactly at solar noon** (`nextCalcUtc`, +96 B flash, +6 B RAM; besides the hourly re-calc
+  kept for GPS/RTC resync). In the morning the display still shows today's switch-OFF time, and the all-day-ON
+  fallback (ON = today's noon, OFF = tomorrow's noon — on the display e.g. 12:01:42 / 12:02:12, the 30 s is the
+  daily shift of solar noon at the end of December) has no gap: before, the relay went off at noon until the next
+  hourly re-calc (0–60 min). Transit doesn't depend on the altitude, so the fallback OFF and the re-calc fall into
+  the same second, and `calculateSwitchTimes` runs before `checkSwitch` in `loop()`. Tomorrow's noon is
+  approximated as today's + 24 h (moves up to ~30 s/day) → the afternoon calc schedules the re-calc 60 s earlier,
+  that one sets the exact noon.
+- Removed with it (see git history): commented-out debug prints and the commented-out max sun elevation at
+  noon (`calcHorizontalCoordinates`).
+
 ### Switch delay
 The switch delay ZPOŽDĚNÍ (`config.switchTimeDelay`, seconds) staggers several timers switching different lighting
 circuits in one switchboard (e.g. +15 s per timer), so they don't all switch at once and trip the breakers —
@@ -198,7 +236,7 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 86.0 % (2026-12-25), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 82.6 % (2026-12-26), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -219,10 +257,13 @@ Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware
 Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
 RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
 rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
-Now (2026-12-25): flash 26414 B (86.0 %), RAM 1600 B (78.1 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
-switch delay off, one number formatter) are in [Implementation notes](#implementation-notes).
+Now (2026-12-26): flash 25382 B (82.6 %), RAM 1606 B (78.4 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
+switch delay off, one number formatter, sun event calculation) are in [Implementation notes](#implementation-notes).
 - [ ] Relay switching without the delay — confirm at a real switch-on/off (screens already tested 2026-12-25).
 - [ ] Check the screens after the new number formatter (lat/lon, sun altitude, "serizeni pred", "doba behu").
+- [ ] Check the switch times after the [sun event refactor](#sun-event-calculation-gpscpp): ON/OFF and
+      sunset/sunrise on the display vs the previous version; around midnight, noon and the DST change;
+      re-calc at solar noon ("calc: switch times" on Serial at noon, the relay stays on with e.g. +20° in winter); all-day OFF (in June below ~−16°, in December below ~−63° — the lowest sun at 50° N; ON = OFF time on the display, relay stays off at midnight).
 
 #### 2a. Build configuration & strings (low effort)
 - [ ] **Switchable debug output** (biggest flash saving, est. 2–3 KB): 217 `Serial.print*` calls.
@@ -251,12 +292,7 @@ switch delay off, one number formatter) are in [Implementation notes](#implement
       (must be in `platformio.ini`, the core doesn't see `globals.h`).
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
 
-#### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 0.8–1.4 KB flash in total)
-- [ ] **Sun event calculation** (est. 400–600 B, medium risk): `gps.cpp` `calculateSwitchTimes` has mirrored
-      ON/OFF blocks (NaN fallback `transit ± 12`, `+switchTimeDelay`, `localDateTime`, print) → one helper
-      `sunEvent(day, alt, rise, utc, local)`; `hoursToDateTime(h, y, m, d)` → `hoursToDateTime(h, const DateTime& day)`
-      using `DateTime` + `TimeSpan` instead of manual day/hour/minute arithmetic.
-      Test around midnight, noon, DST change and the NaN (polar) case.
+#### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 0.5–0.8 KB flash in total)
 - [ ] **Display line building** (est. 250–400 B): 16× `fillUpToN` → `printString` → `lcdLine` pattern
       → `lineStart(label_P)` / `lineEnd(row)`; diagnostic screen rows as a table `{label, test function}` + loop;
       shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
@@ -285,8 +321,8 @@ switch delay off, one number formatter) are in [Implementation notes](#implement
       loops (AT24C read/write) break on bus errors):
       - `main.cpp` `setup()`: right after `lcd.init()` (the LCD lib is the only `Wire.begin()` caller;
         `Wire.begin()` doesn't reset the timeout); `i2cBusClear()` before `lcd.init()`.
-      - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:603`, NOT checked in
-        `main.cpp:86`, `main.cpp:134`, `gps.cpp:378` → add checks.
+      - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:468`, NOT checked in
+        `main.cpp:86`, `main.cpp:134`, `gps.cpp:352` → add checks.
       - AT24C reports errors via `getLastError()` (timeout = 5), already checked in `config.cpp`.
       - LCD lib drops `endTransmission()` results → detect only via `Wire.getWireTimeoutFlag()` in `loop()`.
       - New `src/i2c.cpp` (+ declaration in `globals.h`) for `i2cBusClear()`. Est. 150–250 B flash.
@@ -419,8 +455,8 @@ an Arduino pin with a P-MOSFET).
 ### 6. Possible features
 - [ ] **Separate sun altitude for switch-ON and switch-OFF** (SLUNCE ZAP / SLUNCE VYP).
       Observation: with −2.5° the evening switch-on feels right, but the morning switch-off feels late.
-      The code is symmetric (`gps.cpp` uses the same `SUNRISESET_STD_ALTITUDE + switchSunAltitude_x10/10`
-      for sunset ~line 496 and sunrise ~line 537), so it's perception (eyes dark-adapted in the morning,
+      The code is symmetric (`gps.cpp` `calculateSwitchTimes` passes the same `SUNRISESET_STD_ALTITUDE + switchSunAltitude_x10/10`
+      to `sunEvent()` for sunset and sunrise), so it's perception (eyes dark-adapted in the morning,
       different sky/horizon in the east) — twilight switches often have two thresholds for this reason.
       - Prefer an altitude over a time offset: a fixed number of minutes means a different light level
         across the year (at 50° N the sun near the horizon moves 1° in ≈ 6.2 min at the equinoxes,
@@ -428,8 +464,8 @@ an Arduino pin with a P-MOSFET).
       - Keep ZPOŽDĚNÍ (`switchTimeDelay`) unchanged — it staggers several timers, it's not a light offset
         (see [Switch delay](#switch-delay)).
       - Changes: new `config.switchOffSunAltitude_x10` (EEPROM layout changes → config resets once,
-        or migrate: copy the current value to both); use it in `gps.cpp` for the sunrise / switch-off
-        calculation incl. the NaN branch; one more setting in `buttons.cpp` + `display.cpp`;
+        or migrate: copy the current value to both); pass it to the switch-off call `sunEvent(swOffDay, 1, …)`
+        in `gps.cpp` (the NaN fallback follows the passed altitude); one more setting in `buttons.cpp` + `display.cpp`;
         front panel label: two lines instead of "SLUNCE = …". A few tens of bytes of flash.
         Could be a compile-time feature (`FEATURE_SEPARATE_OFF_ALTITUDE`, see [compile-time features](#compile-time-features)).
       - To switch off earlier in the morning, set a LOWER OFF altitude (e.g. −3.5°); 1° ≈ 6–8 min.
@@ -443,10 +479,10 @@ an Arduino pin with a P-MOSFET).
 - [ ] **`printFloat`: print NaN / ±Inf** (debug safety net). Both checks are commented out in `print.cpp`
       (decided 2026-12-25). Today's callers — lat/lon, sun altitude — are always finite, so nothing is lost
       in normal operation. The NaN check was originally added (commit `05a26c5`) for the debug prints of
-      `sunset`/`sunrise` in `gps.cpp` (now commented out): SolarCalculator returns NaN when the sun doesn't
+      `sunset`/`sunrise` in `gps.cpp` (removed 2026-12-26 with the sun event refactor, see git history): SolarCalculator returns NaN when the sun doesn't
       reach the set altitude that day (polar night/day; at 50° N below ~−16.5° in June, above ~+16.5° in
       December). Without the check a NaN/Inf prints garbage digits → **re-enable it together with those
-      debug prints.** (The NaN handling in `calculateSwitchTimes` / `hoursToDateTime` is separate and stays.)
+      debug prints.** (The NaN handling in `sunEvent()` / `hoursToDateTime()` is separate and stays.)
       **Measured 2026-12-25** (with `-mcall-prologues`, against the build without any check, 28678 B / 1645 B):
       | variant | flash | RAM |
       |---|---|---|
@@ -455,7 +491,7 @@ an Arduino pin with a P-MOSFET).
       | **NaN + ±Inf, one combined test** (below) | **+82 B** | +14 B |
       ```cpp
       if (!isfinite(value))
-          return printString(buf, isnan(value) ? "NaN" : value < 0 ? "-Inf" : "+Inf", reserve, trailingZero);
+          return printString(buf, isnan(value) ? "NaN" : value < 0 ? "-Inf" : "+Inf", reserve, terminate);
       ```
       A finite value passes a single test, and there is one early exit instead of two. The RAM is the string
       literals (`"NaN"`, `"-Inf"`, `"+Inf"`) — gone once `printString` reads from flash (section 2a, display

@@ -27,6 +27,7 @@ unsigned long datetimeSetTS = 0; // last time of setting clocks
 unsigned long positionSetTS = 0; // last time of setting gps position
 
 unsigned long switchTimesCalcTS = 0; // switch times re-calculation timestamp
+static DateTime nextCalcUtc; // next re-calculation at the next solar noon (UTC)
 
 DateTime sunsetTimeLocal; // sunset localtime
 DateTime sunriseTimeLocal; // sunrise localtime
@@ -62,56 +63,42 @@ DateTime rtcCurrentTime()
 }
 
 
-// Hours as a float to the DateTime structure
-// fillup date as supplied or default 2000-01-01
-DateTime hoursToDateTime(double h, int year=2000, int8_t month=1, int8_t day=1)
+// Hours as a float from midnight of the given day to the DateTime structure
+// h >= 24 is OK (solar midnight = noon + 12 h); h < 0 (event in UTC on the previous day - only far east,
+// never in CZ) works too, but is rounded up to 1 s off (truncation toward zero; exact rounding costs 42 B)
+DateTime hoursToDateTime(double h, const DateTime& day)
 {
     if (isnan(h) /*|| isinf(h)*/) //handle exceptional values
         return DateTime();
+    return DateTime(day.year(), day.month(), day.day()) + TimeSpan(static_cast<long>(h * 3600.0 + 0.5));
+}
 
-    int8_t daysOff /*= floor(h / 24.0)*/;
-    {
-        //trivial floor() implementation
-        double d = h / 24.0;
-        daysOff = static_cast<int>(d);
-        if (h < 0 && daysOff != d)
-            daysOff--;
+// sun event in UTC for the given day: what = 0 transit (solar noon), 1 sunrise, 2 sunset,
+// 3 solar midnight after the noon (= noon + 12 h, the night between the day and the next one)
+// altitude of the sun centre in degrees (SUNRISESET_STD_ALTITUDE = official sunrise/sunset)
+static DateTime sunEvent(const DateTime& day, int8_t what, double altitude)
+{
+    double h[3]; // transit, sunrise, sunset (hours UTC)
+    calcSunriseSunset(day.year(), day.month(), day.day(), config.latitude, config.longitude,
+            h[0], h[1], h[2], altitude);
+    double t = what == 3 ? h[0] + 12.0 : h[what];
+    // the sun doesn't reach the altitude - NaN is returned
+    // KNOWN BUG: following solution is not correct and will not work in polar areas (behind
+    // the polar circle) where the sun could be all day above or bellow the horizont.
+    // the proper solution is to obtain min/max sun altitude and evalueate it agains
+    // "sunAltitude" setting. but it is too expensive (limited program space) for this marginal case
+    if (isnan(t)) {
+        if (altitude > SUNRISESET_STD_ALTITUDE)
+            t = h[0]; // higher altitude: solar noon - ON today's noon, OFF tomorrow's noon = all day ON
+        else if (what == 1)
+            // lower altitude, sunrise: the midnight of the previous day (= of the switch-ON day) - exactly
+            // the same moment as the sunset fallback below -> empty interval = all day OFF
+            // (noon(next day) - 12 h would differ by the daily shift of solar noon, up to ~30 s -> relay blink)
+            return sunEvent(day - TimeSpan(86400l), 3, altitude);
+        else
+            t = h[0] + 12.0; // lower altitude, sunset: the following solar midnight
     }
-    h = h - static_cast<double>(daysOff) * 24.0;
-
-    long s = static_cast<long>((h * 3600.0) + 0.5);
-    int8_t hh = (s / 3600) % 24;
-    int8_t mm = (s / 60) % 60;
-    int8_t ss = s % 60;
-
-    /*Serial.print("hours2date: h=");
-    Serial.print(h);
-    Serial.print(" daysOff=");
-    Serial.print(daysOff);
-    Serial.print(" castlong=");
-    Serial.print(static_cast<long>(h));
-    Serial.print(", s=");
-    Serial.print(s);
-    Serial.print(", hh=");
-    Serial.print(hh);
-    Serial.print(", mm=");
-    Serial.print(mm);
-    Serial.print(", ss=");
-    Serial.print(ss);
-    Serial.print(", year=");
-    Serial.print(year);
-    Serial.print(", month=");
-    Serial.print(month);
-    Serial.print(", day=");
-    Serial.println(day);*/
-
-    /*DateTime dt = DateTime(year, month, day, hh, mm, ss);
-    if (daysOff)
-        dt = dt + TimeSpan(daysOff, 0, 0, 0);
-    return dt;*/
-    
-    // not the fastest, but more memory efficient
-    return DateTime(year, month, day, hh, mm, ss) + TimeSpan(daysOff * 86400l);
+    return hoursToDateTime(t, day);
 }
 
 
@@ -412,8 +399,9 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
     unsigned long nowTS = millis();
     unsigned long secsSinceLastCalc = (nowTS - switchTimesCalcTS) / (1000ul);
 
-    if (!force && nowUtc.year() > 2000 && switchTimesCalcTS > 0 && secsSinceLastCalc < 3600ul) {
-        // times have been calculated recently
+    if (!force && nowUtc.year() > 2000 && switchTimesCalcTS > 0 && secsSinceLastCalc < 3600ul
+            && nowUtc < nextCalcUtc) {
+        // times have been calculated recently (re-calc every hour - GPS position / RTC resync - and at solar noon)
         //Serial.println("calc: not necessary");
         return +1; //not necessary
     }
@@ -425,153 +413,44 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
 
     Serial.println("calc: switch times");
 
-    // calc solar noon (and eventually sunset or sunrise)
-    // "transit" is the time of the highest altitude of the sun (alias "solar noon")
-    // Calculate the times of sunrise => transit => sunset, in hours (UTC) for a given date
-    double transit, sunrise, sunset;
-    calcSunriseSunset(nowUtc.year(), nowUtc.month(), nowUtc.day(),
-            config.latitude, config.longitude,
-            transit, sunrise, sunset, SUNRISESET_STD_ALTITUDE);
-    DateTime solarNoon = hoursToDateTime(transit, nowUtc.year(), nowUtc.month(), nowUtc.day());
-
-    char buf[32];
-    /*Serial.print("solarNoon: "); //highest point of the sun
-    printDateTime(buf, solarNoon);
-    Serial.println(buf);*/
-
-    // calculate highest sun elevation (at solar noon)
-    // (now turned off, because app does not fit in arduino nano memory then)
-    /*double azimuth, elevation;
-    calcHorizontalCoordinates(solarNoon.year(), solarNoon.month(), solarNoon.day(),
-            solarNoon.hour(), solarNoon.minute(), solarNoon.second(),
-            config.latitude, config.longitude, azimuth, elevation);
-    Serial.print("azimuth: ");
-    printFloat(buf, azimuth);
-    Serial.println(buf);
-    Serial.print("elevation: ");
-    printFloat(buf, elevation);
-    Serial.println(buf);*/
-
+    // "transit" = solar noon = the time of the highest altitude of the sun
     // if we are:
     // - before noon: sw-on=yesterday, sw-off=today
     // - after noon: sw-on=today, sw-off=tomorrow
-    DateTime swOnDay, swOffDay; //date when to switch on and off
-    if (nowUtc >= solarNoon) { //now is after noon - lights-ON period is starting today evening
-        swOnDay = solarNoon;
-        swOffDay = solarNoon + TimeSpan(86400l); //next day
+    // re-calc exactly at the next solar noon: in the morning the display still shows today's switch-OFF time,
+    // and in the all-day-ON fallback (OFF = solar noon, see sunEvent) the new interval starts in the same second
+    // (calculateSwitchTimes runs before checkSwitch) - no gap. Tomorrow's noon is known only approximately
+    // (today's + 24 h, it moves up to ~30 s/day) -> re-calc 60 s earlier, that one sets the exact noon.
+    DateTime swOnDay = sunEvent(nowUtc, 0, SUNRISESET_STD_ALTITUDE); //date when to switch on (solar noon)
+    if (nowUtc < swOnDay) { //now is before noon - lights-ON period has started yesterday
+        nextCalcUtc = swOnDay;
+        swOnDay = swOnDay - TimeSpan(86400l);
     }
-    else { //now is before noon - lights-ON period has started yesterday
-        swOnDay = solarNoon - TimeSpan(86400l); //previous day
-        swOffDay = solarNoon;
-    }
-    /*Serial.print("swOnDay: ");
-    printDateTime(buf, swOnDay);
-    Serial.println(buf);
-    Serial.print("swOffDay: ");
-    printDateTime(buf, swOffDay);
-    Serial.println(buf);*/
+    else
+        nextCalcUtc = swOnDay + TimeSpan(86400l - 60l);
+    DateTime swOffDay = swOnDay + TimeSpan(86400l); //date when to switch off (next day)
 
-    // solar calculator
-    // Calculate the times of sunrise, transit, and sunset, in hours (UTC)
-    double void1, void2;
-    if (swOnDay == solarNoon) {
-        // sunset already calculated, calculate also sunrise next day
-        calcSunriseSunset(swOffDay.year(), swOffDay.month(), swOffDay.day(),
-                config.latitude, config.longitude,
-                void1, sunrise, void2, SUNRISESET_STD_ALTITUDE);
-    }
-    else {
-        // sunrise already calculated, calculate also sunset previous day
-        calcSunriseSunset(swOnDay.year(), swOnDay.month(), swOnDay.day(),
-                config.latitude, config.longitude,
-                void1, void2, sunset, SUNRISESET_STD_ALTITUDE);
-    }
-    sunsetTimeLocal = localDateTime(hoursToDateTime(sunset, swOnDay.year(), swOnDay.month(), swOnDay.day()));
-    sunriseTimeLocal = localDateTime(hoursToDateTime(sunrise, swOffDay.year(), swOffDay.month(), swOffDay.day()));
+    // official sunset / sunrise (shown on the display)
+    sunsetTimeLocal = localDateTime(sunEvent(swOnDay, 2, SUNRISESET_STD_ALTITUDE));
+    sunriseTimeLocal = localDateTime(sunEvent(swOffDay, 1, SUNRISESET_STD_ALTITUDE));
 
-    // switch-ON time
-    // calc sunset, but with specified altitude
-    calcSunriseSunset(swOnDay.year(), swOnDay.month(), swOnDay.day(),
-            config.latitude, config.longitude,
-            transit, void1, sunset, SUNRISESET_STD_ALTITUDE + config.switchSunAltitude_x10 / 10.0);
-    
-    /*Serial.print("sunset hours: ");
-    printFloat(buf, sunset);
-    Serial.println(buf);*/
-
-    // if the given altitude is too high or too low - NaN is returned
-    // KNOWN BUG: following solution is not correct and will not work in polar areas (behind
-    // the polar circle) where the sun could be all day above or bellow the horizont.
-    // the proper solution is to obtain min/max sun altitude and evalueate it agains
-    // "sunAltitude" setting. but it is too expensive (limited program space) for this marginal case 
-    if (isnan(sunset)) {
-        // sunset is wrong, use some substitute
-        /*if (config.switchSunAltitude_x10 > 0)
-            // use solar noon as switch-ON time or all day ON
-            switchOnTimeUtc = hoursToDateTime(transit, swOnDay.year(), swOnDay.month(), swOnDay.day());
-        else
-            // use default day in the past for all day OFF
-            switchOnTimeUtc = DateTime();*/
-        switchOnTimeUtc = hoursToDateTime(config.switchSunAltitude_x10 > 0 ?
-                transit /*solar noon*/ : transit + 12.0 /*~next midnight*/,
-                swOnDay.year(), swOnDay.month(), swOnDay.day());
-    }
-    else {
-        // correct sunset
-        switchOnTimeUtc = hoursToDateTime(sunset, swOnDay.year(), swOnDay.month(), swOnDay.day());
-    }
-    /*Serial.print("ON-utc:  ");
-    printDateTime(buf, switchOnTimeUtc);
-    Serial.println(buf);*/
+    // switch-ON / switch-OFF time = sunset / sunrise, but with specified altitude
+    double altitude = SUNRISESET_STD_ALTITUDE + config.switchSunAltitude_x10 / 10.0;
+    switchOnTimeUtc = sunEvent(swOnDay, 2, altitude);
+    switchOffTimeUtc = sunEvent(swOffDay, 1, altitude);
 
 #ifdef FEATURE_SWITCH_DELAY
     switchOnTimeLocal = localDateTime(switchOnTimeUtc + TimeSpan(config.switchTimeDelay));
+    switchOffTimeLocal = localDateTime(switchOffTimeUtc + TimeSpan(config.switchTimeDelay));
 #else
     switchOnTimeLocal = localDateTime(switchOnTimeUtc);
+    switchOffTimeLocal = localDateTime(switchOffTimeUtc);
 #endif
 
+    char buf[32];
     Serial.print("ON-loc:  ");
     printDateTime(buf, switchOnTimeLocal);
     Serial.println(buf);
-
-    // switch-OFF time
-    // calc sunrise, but with specified altitude
-    calcSunriseSunset(swOffDay.year(), swOffDay.month(), swOffDay.day(),
-            config.latitude, config.longitude,
-            transit, sunrise, void1, SUNRISESET_STD_ALTITUDE + config.switchSunAltitude_x10 / 10.0);
-
-    /*Serial.print("sunrise hours: ");
-    printFloat(buf, sunrise);
-    Serial.println(buf);*/
-
-    // if the given altitude is too high or too low - NaN is returned
-    // KNOWN BUG: following solution is not correct. read comment above for sunset
-    if (isnan(sunrise)) {
-        // sunrise is wrong, use some substitute
-        /*if (config.switchSunAltitude_x10 > 0)
-            // use solar noon as switch-OFF time for all day ON
-            switchOffTimeUtc = hoursToDateTime(transit, swOffDay.year(), swOffDay.month(), swOffDay.day());
-        else
-            // use default day in the past for all day OFF
-            switchOffTimeUtc = DateTime();*/
-        switchOffTimeUtc = hoursToDateTime(config.switchSunAltitude_x10 > 0 ?
-                transit /*solar noon*/ : transit - 12.0 /*~previous midnight*/,
-                swOffDay.year(), swOffDay.month(), swOffDay.day());
-    }
-    else {
-        // correct sunrise
-        switchOffTimeUtc = hoursToDateTime(sunrise, swOffDay.year(), swOffDay.month(), swOffDay.day());
-    }
-    /*Serial.print("OFF-utc:  ");
-    printDateTime(buf, switchOffTimeUtc);
-    Serial.println(buf);*/
-
-#ifdef FEATURE_SWITCH_DELAY
-    switchOffTimeLocal = localDateTime(switchOffTimeUtc + TimeSpan(config.switchTimeDelay));
-#else
-    switchOffTimeLocal = localDateTime(switchOffTimeUtc);
-#endif
-    
     Serial.print("OFF-loc: ");
     printDateTime(buf, switchOffTimeLocal);
     Serial.println(buf);
