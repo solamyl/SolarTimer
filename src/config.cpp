@@ -92,7 +92,7 @@ void Config_s::debugPrint() const
     Serial.print(", lon=");
     Serial.print(longitude, 6);
     Serial.print(", hdop=");
-    Serial.print(hdop);
+    Serial.print(hdop_x100);
     Serial.print(", sunAlt=");
     Serial.print(switchSunAltitude_x10 / 10.0);
     Serial.print(", delay=");

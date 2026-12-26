@@ -22,7 +22,7 @@ struct Config_s
     // DateTime positionTimeUtc;
     float latitude;
     float longitude;
-    float hdop;
+    int16_t hdop_x100; // HDOP of the stored position in hundredths (gps.hdop.value(), 375 = 3.75), -1 = no position
     // switch lights on when sun the is lower than this (in tenth of degs)
     int switchSunAltitude_x10;
     // delay switching the switch by this number of seconds
@@ -33,7 +33,7 @@ protected:
 
 public:
     // default values in default constructor
-    Config_s() : crc16(0), latitude(0.0), longitude(0.0), hdop(-1.0), switchSunAltitude_x10(-25), switchTimeDelay(0)
+    Config_s() : crc16(0), latitude(0.0), longitude(0.0), hdop_x100(-1), switchSunAltitude_x10(-25), switchTimeDelay(0)
     {
     }
 

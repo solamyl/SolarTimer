@@ -111,7 +111,7 @@ void showConfig()
     Serial.println(F(" B at address 0):"));
     Serial.print(F("  latitude   ")); Serial.println(c.latitude, 6);
     Serial.print(F("  longitude  ")); Serial.println(c.longitude, 6);
-    Serial.print(F("  hdop       ")); Serial.println(c.hdop, 2);
+    Serial.print(F("  hdop_x100  ")); Serial.println(c.hdop_x100); // hundredths, -1 = no position
     Serial.print(F("  sun alt.   ")); Serial.println(c.switchSunAltitude_x10 / 10.0, 1);
     Serial.print(F("  delay [s]  ")); Serial.println(c.switchTimeDelay);
     Serial.print(F("  crc stored ")); printHex16(c.crc16);

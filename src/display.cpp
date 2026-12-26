@@ -54,6 +54,22 @@ static void blankLine(char * buf)
 }
 
 
+// print "lat,lon" into a display line: 15 chars, 2x 7 chars right-aligned (4 decimals) + ',' in between,
+// e.g. "50.0000,14.5800"; valid=false -> dashes "     --,     --" (no fix / no position)
+static void printLatLon(char * buf, bool valid, float lat, float lon)
+{
+    if (valid) {
+        printFloat(buf, lat, 4, false, 7, false);
+        buf[7] = ',';
+        printFloat(buf + 8, lon, 4, false, 7, false);
+    }
+    else {
+        //buf[5] = buf[6] = '-'; // right-aligned in the 7 char fields
+        buf[13] = buf[14] = '-';
+    }
+}
+
+
 // LCD line output (see FEATURE_LCD_UTF8 in globals.h)
 // lcdHome() = start drawing at the first row, lcdLine(buf) = print one line and move to the next row,
 // lcdFullRedraw() = draw also the lines after the first one (the screens return early if false)
@@ -287,13 +303,26 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
 
         printString(buf, "GPS", 0, false);
 
-        int pct = gps.hdop.hdop() > 0 ? (199 / gps.hdop.hdop() - 1) : 0;
-        if (pct > 100)
-            pct = 100;
-        int n = printInt(buf + 4, pct, false, 0, false);
-        buf[4 + n] = '%';
+        // fresh data only (GPS_FRESH_MS), otherwise dashes - old values would look like a working GPS
+        // (hdop and satellites are committed together from GGA -> one flag for both, see gpsSync())
+        if (gpsHdopFresh) {
+            // signal quality 199/hdop - 1 [%], max 100 (hdop 2.00 = 98 %, 4.00 = 48 %), integer: hdop in hundredths
+            int32_t hdop_x100 = gps.hdop.value();
+            int pct = hdop_x100 > 0 ? static_cast<int>(19900l / hdop_x100 - 1) : 0;
+            if (pct > 100)
+                pct = 100;
 
-        printInt(buf + 9, gps.satellites.value(), false, 2, false);
+            int n = printInt(buf + 4, pct, false, 0, false);
+            buf[4 + n] = '%';
+
+            printInt(buf + 9, gps.satellites.value(), false, 2, false);
+        }
+        else {
+            //buf[4] = buf[5] = '-'; // "--%"
+            //buf[6] = '%';
+
+            buf[9] = buf[10] = '-';
+        }
         printString(buf + 12, "satelitu", 0, false);
 
         lcdLine(buf);
@@ -302,10 +331,9 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 2 - current position
     blankLine(buf);
 
-    printString(buf, "akt:", 0, false);
-    printFloat(buf + 5, gps.location.lat(), 4, false, 7, false);
-    buf[12] = ',';
-    printFloat(buf + 13, gps.location.lng(), 4, false, 7, false);
+    printString(buf, "gps:", 0, false);
+    // fresh location = fix now, otherwise dashes
+    printLatLon(buf + 5, gpsFixFresh, gps.location.lat(), gps.location.lng());
     
     lcdLine(buf);
 
@@ -316,10 +344,9 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 3 - stored position
     blankLine(buf);
 
-    printString(buf, "pam:", 0, false);
-    printFloat(buf + 5, config.latitude, 4, false, 7, false);
-    buf[12] = ',';
-    printFloat(buf + 13, config.longitude, 4, false, 7, false);
+    printString(buf, "mem:", 0, false);
+    // no position stored yet (hdop_x100 = -1): dashes
+    printLatLon(buf + 5, config.hdop_x100 >= 0, config.latitude, config.longitude);
     
     lcdLine(buf);
 

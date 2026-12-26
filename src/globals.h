@@ -58,6 +58,12 @@ extern const char * appVersion;
 
 // The TinyGPSPlus object
 extern TinyGPSPlus gps;
+// GPS data are "fresh" if received within this time [ms] (NMEA sentences every 1 s, one lost one is tolerated).
+// TinyGPS++ isValid() never clears (once valid, valid forever) -> check age(); age() of a never valid value is
+// ULONG_MAX, so "age() < GPS_FRESH_MS" alone covers isValid() too.
+// gps.location is committed only from sentences with a fix (RMC 'A' / GGA quality > 0) -> fresh location = fix now;
+// hdop, satellites, date, time are committed from every sentence, with or without a fix.
+constexpr uint16_t GPS_FRESH_MS = 2000;
 
 // uRTCLib rtc;
 extern uRTCLib rtc;
@@ -115,6 +121,8 @@ void handleButtons();
 
 // *** gps.cpp ***
 extern unsigned long datetimeSetTS; // last time of setting clocks
+extern bool gpsHdopFresh; // fresh GGA data (hdop + satellites) - updated by gpsSync() every second (GPS_FRESH_MS)
+extern bool gpsFixFresh;  // fresh location = GPS has a fix now - updated by gpsSync() every second
 
 extern DateTime sunsetTimeLocal; // sunset today localtime
 extern DateTime sunriseTimeLocal; // sunrise next day localtime

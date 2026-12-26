@@ -253,7 +253,7 @@ relay drops anyway, so an immediate switch-on wouldn't prevent the blink. It is 
 ### EEPROM (config storage)
 AT24C32 on the DS3231 module: 4 KB, 32 B pages, ~1 million write cycles (Atmel/Microchip; cheap clones may be
 lower; on these chips the endurance typically counts per page — writing one byte rewrites its whole page),
-write cycle up to 10 ms. `Config_s` = 18 B at address 0 (page 0), written whole by `saveData()`.
+write cycle up to 10 ms. `Config_s` = 16 B at address 0 (page 0; 18 B before the [integer HDOP](#integer-hdop)), written whole by `saveData()`.
 - Writes: +/− on the settings screens (each press), GPS position (new best HDOP, and the first good fix after each
   restart), RESET button. A few per day at most → no wear concern (10/day ≈ 270 years).
 - The diagnostic test `testEeprom()` is **read only** since 2026-12-26 (+2 B): it reads the stored config and
@@ -262,6 +262,35 @@ write cycle up to 10 ms. `Config_s` = 18 B at address 0 (page 0), written whole 
   start of the next one) is checked for readability only. The old test wrote a byte at address 18 — the same page as
   the config — on every redraw of the diagnostic screen; with a per-second redraw that would wear out the page in
   ~12 days.
+
+### Integer HDOP
+2026-12-26: **−262 B flash, −2 B RAM** (estimate was −224 B). HDOP is handled as an integer in hundredths
+(`gps.hdop.value()`, 375 = 3.75) instead of the float `gps.hdop.hdop()`:
+- `config.hdop_x100` (`int16_t`, −1 = no position; was `float hdop`) → `Config_s` 18 → 16 B, the EEPROM layout
+  changed → the config reset once to the defaults with the new firmware (accepted; the position comes back from
+  GPS, the sun altitude has to be set again). `tools/eeprom_config` shows `hdop_x100`.
+- `gpsSync()`: thresholds 8000 / 10 / 400 / 200 / 5000 (= 80 / 0.1 / 4 / 2 / 50), the Serial log prints hundredths
+  ("resync: GPS hdop 379=>375" — before it printed truncated tenths, so a real improvement 3.79 → 3.75 looked
+  like "37=>37"). Behaviour unchanged.
+- GPS screen signal quality `19900 / hdop_x100 − 1` % (= the old `199 / hdop − 1`, max 100).
+- The float library stays (sun calculation, lat/lon, `printFloat`) — the saving is the call sites: each float
+  compare loads two 4-byte operands and calls a library routine, an int compare is a few instructions.
+
+### GPS data freshness
+2026-12-26 (+324 B flash, +2 B RAM). TinyGPS++ 1.0.3: `isValid()` never clears (once valid, valid forever), so
+stale values from a dead / disconnected GPS looked current. `location` is committed only from sentences with a fix
+(RMC status `A`, GGA quality > 0), `hdop`, `satellites`, `date`, `time` from every sentence (without a fix u-blox
+sends HDOP 99.99, time from its own clock). `age()` of a never valid value is `ULONG_MAX`.
+- `gpsSync()` computes two flags once per second (`globals.h`, threshold `GPS_FRESH_MS` = 2000 ms, NMEA every 1 s):
+  `gpsHdopFresh` = `gps.hdop.age() < GPS_FRESH_MS` (hdop + satellites, committed together from GGA) and
+  `gpsFixFresh` = `gps.location.age() < GPS_FRESH_MS` (= a fix now). Display and `testGps()` run after it in the same
+  pass and only read the flags — each TinyGPS++ `age()` is inlined (`millis()` + 32-bit compare, ~35 B per use).
+- `gpsSync()`: HDOP / satellites only when fresh; the RTC is set only with a fresh fix (date/time come from every
+  RMC, even without a fix).
+- `testGps()` (diagnostic screen): FAIL when no fresh GGA.
+- GPS screen: `GPS --% -- satelitu` without fresh GGA; `gps:      --,     --` without a fresh fix;
+  `mem:` dashes when no position is stored yet (`hdop_x100` = −1). Lat/lon through `printLatLon(buf, valid, lat, lon)`
+  (shared by both lines, dashes written straight into the prefilled line — cheaper than `printString`).
 
 ### Hardware (done)
 - RC snubber directly on the contactor coil terminals A1–A2: ready-made RC absorber module
@@ -287,7 +316,7 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 83.4 % (2026-12-26), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 83.6 % (2026-12-26), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -308,9 +337,12 @@ Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware
 Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
 RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
 rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
-Now (2026-12-26): flash 25628 B (83.4 %), RAM 1687 B (82.4 %; +80 B LCD shadow buffer) — done steps (`-mcall-prologues`, LCD without UTF-8,
+Now (2026-12-26): flash 25690 B (83.6 %), RAM 1687 B (82.4 %; +80 B LCD shadow buffer) — done steps (`-mcall-prologues`, LCD without UTF-8,
 switch delay off, one number formatter, sun event calculation) are in [Implementation notes](#implementation-notes).
 - [ ] Relay switching without the delay — confirm at a real switch-on/off (screens already tested 2026-12-25).
+- [ ] After flashing the [integer HDOP](#integer-hdop) build: the config resets once (Serial: invalid CRC → defaults)
+      → set the sun altitude again; the position is stored again from GPS ("resync: GPS hdop -1=>…" in hundredths);
+      GPS screen quality % as before; without GPS (TX wire off) dashes on the GPS screen within ~2 s, GPS FAIL.
 - [ ] Check the switch times after the [sun event refactor](#sun-event-calculation-gpscpp): ON/OFF and
       sunset/sunrise on the display vs the previous version; around midnight, noon and the DST change;
       re-calc at solar noon ("calc: switch times" on Serial at noon, the relay stays on with e.g. +20° in winter); all-day OFF (in June below ~−16°, in December below ~−63° — the lowest sun at 50° N; ON = OFF time on the display, relay stays off at midnight).
@@ -349,11 +381,6 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 - [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
       → `dir = plus.wasPressed() - minus.wasPressed()` + one block with `clampAdd(v, step, lo, hi)`;
       shared `backlightTS = nowTS; refreshScreen = true;`.
-- [ ] **Integer HDOP** (measured −224 B flash, −2 B RAM): use `gps.hdop.value()` (hundredths) instead of float
-      division/compares in `display.cpp` and `gpsSync()`. Changing `config.hdop` type changes the EEPROM layout →
-      config resets once. The float library itself stays (sun calculation sin/cos/atan2, lat/lon, `printFloat`);
-      only `__gesf2` (10 B) drops out — the saving is the call sites: each float compare/op loads two 4-byte
-      operands into registers and calls a library routine, an int compare is a few instructions.
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp`), `commitConfig()` (`updateCrc(); saveData();`), `rtcDateValid()` (same check in
       `rtcCurrentTime()` and `testRtc()`).
@@ -387,7 +414,7 @@ traffic, so a spike almost always hit a transfer; now ~1000× less RTC traffic, 
       with time from a failed RTC read.
 
 ### 4. GPS robustness
-Observed 2026-12-25 in operation: the GPS screen showed `akt: 0.1922, -38.266` instead of ~50.00, 14.58.
+Observed 2026-12-25 in operation: the GPS screen showed `akt: 0.1922, -38.266` (the line is labelled `gps:` since 2026-12-26) instead of ~50.00, 14.58.
 TinyGPS++ 1.0.3 does check the NMEA checksum correctly, but it is only an 8-bit XOR: a random corrupted
 sentence passes with ~1/256 probability, and some errors (e.g. two identical characters lost) are not detected
 at all. Sentences get corrupted by SoftwareSerial RX overflow: GPS at 9600 Bd ≈ 1 char/ms, the 64 B buffer is full
@@ -434,8 +461,7 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
         Check on the device: `GPS: RMC+GGA only` on Serial at start; the data rate drops ~4× (`charsProcessed` per
         10 s, counted in `gps.cpp`) — and `display()` should no longer stretch to ~300 ms (less SoftwareSerial interrupt time);
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
-- [ ] **Show only fresh data on the `akt:` line** (`display.cpp`): print the position only if
-      `gps.location.isValid() && gps.location.age() < 2000`, otherwise dashes.
+- Done (2026-12-26): [fresh GPS data only](#gps-data-freshness) — dashes on the GPS screen without a fresh fix.
 - [ ] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
       on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
 
@@ -469,8 +495,7 @@ Two possible causes:
 - [ ] **Fallback for poorer reception:** if the last resync is ≥ 7 days old, accept also HDOP < 10 (or even < 50)
       for the time, as `setTime = 1` ("set if necessary", only if the difference is ≥ 3 s). HDOP matters for the
       position, the time from any valid fix is accurate far below 1 s. Keep the strict limits for the position.
-- [ ] **Freshness check for HDOP too:** use `gps.hdop.age() < 2000` (and `gps.satellites.age()`), not only
-      `isValid()`, so a stale HDOP from a dead GPS isn't taken as current.
+- Done (2026-12-26): [freshness check for HDOP](#gps-data-freshness), and the RTC is set only with a fresh fix.
 - [ ] Show a warning on the display when the last resync is older than e.g. 8 days (instead of only the number).
 
 #### 4b. GPS module reset when no valid sentences arrive
@@ -533,7 +558,7 @@ an Arduino pin with a P-MOSFET).
 - [ ] **Version for a 16×2 display** (cheaper/smaller). The size is already in `LCD_COLS` / `LCD_ROWS`
       (`globals.h`), the line helpers follow it. Still needed: own screen layouts in `display.cpp` — today
       4 lines per screen at fixed positions for 20 chars (e.g. date + time, "slunce -2.5 stupne",
-      "zapad 16:05-07:58", lat/lon "akt: 50.0000,14.5800" = 20 chars) → e.g. 2 lines per sub-screen, shorter
+      "zapad 16:05-07:58", lat/lon "gps: 50.0000,14.5800" = 20 chars) → e.g. 2 lines per sub-screen, shorter
       labels, positions as constants or `#if LCD_COLS == 16` branches; the "ZAPNUTI ZA" line; a compile-time
       switch (e.g. `FEATURE_LCD_16X2`) setting the constants and the layouts. RAM: the shadow buffer shrinks to 32 B.
       Row addresses are handled by the LCD library (`setCursor`).

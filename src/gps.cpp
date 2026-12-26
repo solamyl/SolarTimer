@@ -25,6 +25,8 @@
 
 unsigned long datetimeSetTS = 0; // last time of setting clocks
 unsigned long positionSetTS = 0; // last time of setting gps position
+bool gpsHdopFresh = false; // fresh GGA data (hdop + satellites), set by gpsSync() every second
+bool gpsFixFresh = false;  // fresh location = GPS has a fix now, set by gpsSync() every second
 
 unsigned long switchTimesCalcTS = 0; // switch times re-calculation timestamp
 static DateTime nextCalcUtc; // next re-calculation at the next solar noon (UTC)
@@ -253,37 +255,56 @@ int gpsSync(const DateTime& nowUtc)
         statsPeriod = sp;
     }
 
-    float hdop = -1.0; //invalid value
+    int16_t hdop_x100 = -1; //HDOP in hundredths (375 = 3.75), -1 = invalid value - integer: no float compares
     int8_t setTime = 0; //0=false, 1=set if necessary, 2=force
-    bool setPosition = false;
+    bool setLocation = false;
+
+    // freshness of the GPS data, once per second here - display and testGps() run after it in the same pass
+    // (each TinyGPS++ age() is inlined: millis() call + 32-bit compare, ~35 B per use)
+    gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; // hdop + satellites (committed together from GGA)
+    gpsFixFresh = gps.location.age() < GPS_FRESH_MS; // location is committed only from sentences with a fix
+    
+    Serial.print("hdopFresh=");
+    Serial.print(gpsHdopFresh);
+    Serial.print(", hdop.valid=");
+    Serial.print(gps.hdop.isValid());
+    Serial.print(", hdop=");
+    Serial.print(gps.hdop.value());
+    Serial.print(", fixFresh=");
+    Serial.print(gpsFixFresh);
+    Serial.print(", location.valid=");
+    Serial.print(gps.location.isValid());
+    Serial.print(", sats=");
+    Serial.print(gps.satellites.value());
+    Serial.println();
 
     // check for gps input validity
-    if (gps.hdop.isValid()) {
-        hdop = gps.hdop.hdop();
-        int sats = gps.satellites.isValid() ? gps.satellites.value() : -1;
-        if (hdop > 80.0) {
-            ; //useless value
+    if (gpsHdopFresh) { // valid and fresh only - an old HDOP is not current
+        int32_t v = gps.hdop.value(); // hundredths
+        int sats = gps.satellites.value(); // committed from the same GGA as hdop -> fresh too
+        if (v > 8000) {
+            ; //useless value (> 80.00)
         }
-        else if (hdop < 0.1 || sats < 3 || sats > 30) {
+        else if (v < 10 || sats < 3 || sats > 30) {
             Serial.print("resync: suspicious GPS data: hdop=");
-            //Serial.print(hdop);
-            Serial.print(static_cast<int>(hdop * 10.0));
+            Serial.print(v); // hundredths
             Serial.print(", sats=");
             Serial.println(sats);
-            hdop = -1.0; // reset hdop to invalid value
         }
+        else
+            hdop_x100 = v;
     }
 
     // decide what to do on signal quality
-    if (hdop > 0.0) {
-        if (hdop < config.hdop) { //best quality ever
-            // we have reached best quality ever, set GPS and RTC
+    if (hdop_x100 > 0) {
+        if (hdop_x100 < config.hdop_x100) { //the best quality so far
+            // we have reached the best quality so far, set GPS and RTC
             setTime = 2; //force
-            setPosition = true;
+            setLocation = true;
         }
-        else if (hdop < 4.0) { //sufficient quality
+        else if (hdop_x100 < 400) { //sufficient quality (< 4.00)
 
-            if (hdop < 2.0/*great*/ && hoursSinceRtcResync >= 1/*short time since RTC resync*/) {
+            if (hdop_x100 < 200/*great*/ && hoursSinceRtcResync >= 1/*short time since RTC resync*/) {
                 // great quality, set RTC
                 setTime = 2; //force
             }
@@ -294,30 +315,32 @@ int gpsSync(const DateTime& nowUtc)
             }
             if (positionSetTS == 0/*position was not set since restart*/) {
                 // sufficient value for replacing stored value
-                setPosition = true;
+                setLocation = true;
             }
         }
-        else if (hdop < 50.0) { //quality is not good
+        else if (hdop_x100 < 5000) { //quality is not good (< 50.00)
 
             if (nowUtc.year() == 2000/*probably RTC not set*/) {
                 // poor, but we may have someting. set RTC
                 setTime = 1; //if necessary
             }
-            if (config.hdop < 0.0/*position not set*/) {
+            if (config.hdop_x100 < 0/*position not set*/) {
                 // poor, but we may have something. set position
-                setPosition = true;
+                setLocation = true;
             }
         }
     }
 
     // if wanna set, but not valid or too old (1000 msec)
-    if (setTime && (!gps.date.isValid() || !gps.time.isValid() || gps.date.age() > 1000 || gps.time.age() > 1000)) {
+    // time also only with a fresh fix (date/time come from every RMC, even without a fix - from the module's own clock)
+    if (setTime && (!gps.date.isValid() || !gps.time.isValid() || gps.date.age() > 1000 || gps.time.age() > 1000
+            || !gpsFixFresh/*no fresh fix*/)) {
         Serial.println("resync: GPS time not valid");
         setTime = 0; //false
     }
-    if (setPosition && (!gps.location.isValid() || gps.location.age() > 1000)) {
+    if (setLocation && (!gps.location.isValid() || gps.location.age() > 1000)) {
         Serial.println("resync: GPS pos not valid");
-        setPosition = false;
+        setLocation = false;
     }
 
     /*Serial.print("resync: nowTS=");
@@ -330,12 +353,12 @@ int gpsSync(const DateTime& nowUtc)
     Serial.print(hoursSinceRtcResync);
     Serial.print(", rtcYear=");
     Serial.print(nowUtc.year());
-    Serial.print(", hdop=");
-    Serial.println(hdop);
+    Serial.print(", hdop_x100=");
+    Serial.println(hdop_x100);
     Serial.print(":  setTime=");
     Serial.print(setTime);
-    Serial.print(", setPos=");
-    Serial.println(setPosition);*/
+    Serial.print(", setLoc=");
+    Serial.println(setLocation);*/
 
     // set new (updated) time in RTC module
     if (setTime) {
@@ -372,18 +395,16 @@ int gpsSync(const DateTime& nowUtc)
     }
 
     // store (update) GPS position in config struct
-    if (setPosition) {
-        Serial.print("resync: GPS hdop ");
-        //Serial.print(config.hdop);
-        Serial.print(static_cast<int>(config.hdop * 10.0));
+    if (setLocation) {
+        Serial.print("resync: GPS hdop "); // hundredths
+        Serial.print(config.hdop_x100);
         Serial.print("=>");
-        //Serial.print(hdop);
-        Serial.print(static_cast<int>(hdop * 10.0));
+        Serial.print(hdop_x100);
         Serial.println();
 
         config.latitude = gps.location.lat();
         config.longitude = gps.location.lng();
-        config.hdop = hdop;
+        config.hdop_x100 = hdop_x100;
 
         positionSetTS = nowTS; //set flag
     }
@@ -409,7 +430,7 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
         return +1; //not necessary
     }
 
-    if (nowUtc.year() == 2000/*rtc not set*/ || config.hdop < 0.0/*position not valid*/) {
+    if (nowUtc.year() == 2000/*rtc not set*/ || config.hdop_x100 < 0/*position not valid*/) {
         Serial.println("calc: time+pos not valid");
         return -1; // input data not valid
     }
@@ -472,8 +493,9 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
 // return: 0=OK, -1=error
 int testGps()
 {
-    // hdop value and num of satellites should be working almost always
-    if (!gps.hdop.isValid() || !gps.satellites.isValid())
+    // hdop value and num of satellites should be working almost always (GGA every second, even without a fix)
+    // (satellites are committed together with hdop; gpsHdopFresh is false also when never valid)
+    if (!gpsHdopFresh)
         return -1;
 
     // check amount of processed data (in 10sec period)
