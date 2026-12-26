@@ -78,6 +78,9 @@ DateTime hoursToDateTime(double h, const DateTime& day)
 // altitude of the sun centre in degrees (SUNRISESET_STD_ALTITUDE = official sunrise/sunset)
 static DateTime sunEvent(const DateTime& day, int8_t what, double altitude)
 {
+    // call often
+    pollGps(); // the float calculation takes a while, called 5x in a row
+
     double h[3]; // transit, sunrise, sunset (hours UTC)
     calcSunriseSunset(day.year(), day.month(), day.day(), config.latitude, config.longitude,
             h[0], h[1], h[2], altitude);

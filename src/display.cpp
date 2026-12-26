@@ -70,6 +70,9 @@ static void lcdHome()
 static void lcdLine(const char * buf)
 {
     lcd.println(buf); // UTF-8 decoding + line handling by the library
+
+    // call often
+    pollGps(); // a line takes ~75 ms (more than the GPS buffer lasts), but the library can't be split per char
 }
 
 #else
@@ -94,6 +97,9 @@ static void lcdLine(const char * buf)
         else
             c = ' ';
         lcd.write(c);
+
+        // call often
+        pollGps(); // one char = 6 I2C transfers (~3.5 ms), a line ~75 ms > 67 ms the GPS buffer lasts
     }
     lcdRow = (lcdRow + 1) & 3; // 4 rows
 }

@@ -312,17 +312,17 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
   `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
 
 ### 3. I2C robustness
-- [ ] **Read the RTC once per second, not on every `loop()` pass**: `rtc.refresh()` at `main.cpp:134` runs
-      unconditionally → continuous I²C traffic, so a spike almost always hits a transfer. Move it into the
-      once-per-second block (`if (refreshScreen || (now - last) >= 999)`). Simple and cuts bus traffic ~1000×.
+Done (2026-12-26): the RTC is read once per second, not on every `loop()` pass — `rtc.refresh()` moved from the top
+of `loop()` into the once-per-second block right before `rtcCurrentTime()` (it ran unconditionally → continuous I²C
+traffic, so a spike almost always hit a transfer; now ~1000× less RTC traffic, flash unchanged).
 - [ ] `Wire.setWireTimeout(25000, true)` after I²C init, so a confused bus can't block forever
       (25 ms = the SMBus minimum time-out, [UM10204](docs/UM10204.pdf) §4.2.2).
       Where (checked 2026-12-24, libraries need no change — the timeout lives in `Wire`, and the only library
       loops (AT24C read/write) break on bus errors):
       - `main.cpp` `setup()`: right after `lcd.init()` (the LCD lib is the only `Wire.begin()` caller;
         `Wire.begin()` doesn't reset the timeout); `i2cBusClear()` before `lcd.init()`.
-      - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:468`, NOT checked in
-        `main.cpp:86`, `main.cpp:134`, `gps.cpp:352` → add checks.
+      - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:490` (`testRtc()`), NOT checked in
+        `main.cpp:86` (`setup()`), `main.cpp:157` (`loop()`), `gps.cpp:365` (`gpsSync()` after `rtc.set`) → add checks.
       - AT24C reports errors via `getLastError()` (timeout = 5), already checked in `config.cpp`.
       - LCD lib drops `endTransmission()` results → detect only via `Wire.getWireTimeoutFlag()` in `loop()`.
       - New `src/i2c.cpp` (+ declaration in `globals.h`) for `i2cBusClear()`. Est. 150–250 B flash.
@@ -341,7 +341,7 @@ Observed 2026-12-25 in operation: the GPS screen showed `akt: 0.1922, -38.266` i
 TinyGPS++ 1.0.3 does check the NMEA checksum correctly, but it is only an 8-bit XOR: a random corrupted
 sentence passes with ~1/256 probability, and some errors (e.g. two identical characters lost) are not detected
 at all. Sentences get corrupted by SoftwareSerial RX overflow: GPS at 9600 Bd ≈ 1 char/ms, the 64 B buffer is full
-after ~65 ms, but `ss` is read only at the end of `loop()` after `display()` (20×4 LCD over I²C = tens of ms),
+after ~65 ms, but `ss` was read only at the end of `loop()` after `display()` (20×4 LCD over I²C: measured up to ~300 ms),
 `gpsSync()`, `calculateSwitchTimes()` and Serial debug output → chars are dropped, the head of one sentence
 joins the tail of another, fields shift. The observed values fit that: lat `11.532` (0° 11.532′) = 0.1922,
 lon `3815.96`,W = −38.266 — numbers from other fields that slid into the lat/lon positions.
@@ -365,8 +365,11 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
       RMC `V` vs. GGA quality `6` in dead reckoning (ch. 18 Position Fix Flags; DR is off by default on NEO-6M,
       DR timeout 0 s) — TinyGPS++ takes GGA `6` as a fix, RMC `V` not.
 - [ ] **Fewer dropped characters:**
-      - drain `ss` (`while (ss.available()) gps.encode(ss.read());`) also inside long operations, e.g. between
-        LCD rows in `display()` and before/after `calculateSwitchTimes()` — a small `pollGps()` helper;
+      - Done (2026-12-26, +26 B flash): `pollGps()` (`main.cpp`) drains `ss` also inside long operations —
+        after every LCD char in `lcdLine()` (`display()` takes up to ~300 ms: each char = 6 separate I²C
+        transfers in the LCD library, ~3.5 ms; one row ~75 ms is already more than the 64 B buffer lasts, so
+        per row would not be enough; with `FEATURE_LCD_UTF8` only per row), at the start of `sunEvent()` (5 float
+        calculations in a row) and via `pollInputs()` (GPS + buttons) between the steps of the once-per-second block;
       - turn off unneeded NMEA sentences in the GPS module (GSV, GSA, VTG, GLL — TinyGPS++ uses only RMC and GGA)
         → ~70 % less data on the line; command depends on the module (u-blox UBX-CFG-MSG / `$PUBX,40`,
         MediaTek `$PMTK314`), send it in `setup()` on every start — temporary setting in the module's RAM, deliberately
@@ -375,6 +378,13 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
 - [ ] **Show only fresh data on the `akt:` line** (`display.cpp`): print the position only if
       `gps.location.isValid() && gps.location.age() < 2000`, otherwise dashes.
+- [ ] **Faster LCD redraw — write only changed characters** (shadow buffer 80 B RAM, est. +60–100 B flash):
+      `lcdLine()` compares each char with what is on the display and writes (and sets the cursor) only on a
+      change; on a normal second only a few digits change → `display()` from ~300 ms to a few ms, ~95 % less
+      I²C traffic (fewer chances for a spike to hit a transfer, see [I2C robustness](#3-i2c-robustness)) and the
+      buttons are polled more often (a quick press during a 300 ms redraw can be missed). Invalidate the buffer
+      after `lcd.clear()` / `init()` / backlight on, or redraw everything once a minute in case a spike garbled the display.
+      (Not: I²C at 400 kHz — PCF8574 is specified for 100 kHz only, and the long cables.)
 - [ ] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
       on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
 

@@ -91,6 +91,13 @@ void debugPrint(const char * str[], bool newLine=true);
 void debugInfo();
 
 
+// *** main.cpp ***
+// read all characters waiting in the GPS serial buffer and feed them to the NMEA parser
+// call it during long operations too (LCD redraw ~300 ms, sun calculation): the SoftwareSerial RX buffer
+// (64 B) is full in ~67 ms at 9600 Bd, the rest of the NMEA data would be lost (checksum errors)
+void pollGps();
+
+
 // *** buttons.cpp ***
 // method for handling buttons to be called often for being responsive
 void handleButtons();

@@ -120,6 +120,28 @@ void setup()
 }
 
 
+// read waiting GPS data (see globals.h)
+void pollGps()
+{
+    while (ss.available()) {
+        gps.encode(ss.read());
+    }
+}
+
+
+// poll everything that has to be served often: GPS serial buffer and buttons
+// call ONLY from loop() between the finished steps, never from inside display(), calculateSwitchTimes() etc.:
+// handleButtons() changes the program state - next screen + refreshScreen (display() clears it at its end,
+// so a key press would be lost and the screen drawn half old / half new), config values (switch ON/OFF times
+// computed with different settings), and RESET even sets the RTC, saves the config and reboots.
+// Inside long operations call only pollGps() - it just feeds the NMEA parser.
+static void pollInputs()
+{
+    pollGps();
+    handleButtons();
+}
+
+
 void loop()
 {
     // put your main code here, to run repeatedly:
@@ -130,8 +152,6 @@ void loop()
 
     unsigned long now = millis();
     //Serial.println(now);
-
-    rtc.refresh();
 
     // if config has changed
     bool recalc = false;
@@ -154,7 +174,10 @@ void loop()
         uptimeSecs += acc / 1000;
         acc %= 1000;
 
-        // get fresh time from RTC
+        // get fresh time from RTC (I2C read only here - once per second, not on every loop() pass:
+        // less bus traffic, so a spike from switching the contactor hits a transfer much less likely)
+        rtc.refresh();
+        
         DateTime nowUtc = rtcCurrentTime();
         char buf[32];
         printDateTime(buf, nowUtc);
@@ -164,12 +187,12 @@ void loop()
         // resync locality and rtc if necessary
         gpsSync(nowUtc);
 
-        handleButtons(); //call often
+        pollInputs(); //call often
 
         calculateSwitchTimes(nowUtc, recalc);
         checkSwitch(nowUtc);
 
-        handleButtons(); //call often
+        pollInputs(); //call often
 
 unsigned long t1, t2;
 t1=millis();
@@ -177,19 +200,12 @@ t1=millis();
         display(nowUtc);
 t2=millis();Serial.print("display(): ");Serial.println(t2-t1);
 
-        handleButtons(); //call often
-
         // notice timestamp of the last "refresh"
         last = now;
     }
 
-    // handle gps
-    while (ss.available()) {
-        gps.encode(ss.read());
-    }
-
-    // handle buttons - call often
-    handleButtons();
+    // handle gps and buttons - call often
+    pollInputs();
 }
 
 
