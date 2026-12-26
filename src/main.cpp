@@ -55,6 +55,33 @@ unsigned long uptimeSecs = 0;
 
 
 
+// turn off the NMEA sentences TinyGPS++ doesn't use (GSV, GSA, VTG, GLL) -> only RMC + GGA remain,
+// ~70 % less data on the 9600 Bd line (fewer dropped chars, less time in the SoftwareSerial RX interrupt)
+// u-blox NEO-6M: $PUBX,40,<msg>,<rate I2C>,<UART1>,<UART2>,<USB>,<SPI>,0 with rate 0 = off
+// (the same commands as tools/gps_passthrough). Checksum after '*' = XOR of all chars between '$' and '*',
+// in hex; precomputed (Python: functools.reduce(lambda a, c: a ^ ord(c), "PUBX,40,GSV,0,0,0,0,0,0", 0)).
+// Computing it at runtime cost +106..142 B flash (measured 2026-12-26), snprintf ~1.5 KB.
+// temporary setting in the module's RAM only, nothing saved: after a power cycle the module sends all
+// sentences again - and setup() runs again at the same power-up. Ignored by other modules (just more data).
+static void gpsMinimalSentences()
+{
+    static const char cmds[] PROGMEM =
+        "$PUBX,40,GSV,0,0,0,0,0,0*59\r\n"
+        "$PUBX,40,GSA,0,0,0,0,0,0*4E\r\n"
+        "$PUBX,40,VTG,0,0,0,0,0,0*5E\r\n"
+        "$PUBX,40,GLL,0,0,0,0,0,0*5C\r\n";
+
+    while (millis() < 1000) // let the GPS module boot after power-up
+        pollGps();
+    for (const char * p = cmds; char c = pgm_read_byte(p); ++p) {
+        ss.write(c);
+        if (c == '\n')
+            delay(50); // a gap between the commands (as in gps_passthrough)
+    }
+    Serial.println(F("GPS: RMC+GGA only"));
+}
+
+
 /**** MAIN ****/
 
 void setup()
@@ -117,6 +144,9 @@ void setup()
 
     // print misc info
     debugInfo();
+
+    // GPS: only the sentences we use
+    gpsMinimalSentences();
 }
 
 

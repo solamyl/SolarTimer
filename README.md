@@ -370,11 +370,18 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
         transfers in the LCD library, ~3.5 ms; one row ~75 ms is already more than the 64 B buffer lasts, so
         per row would not be enough; with `FEATURE_LCD_UTF8` only per row), at the start of `sunEvent()` (5 float
         calculations in a row) and via `pollInputs()` (GPS + buttons) between the steps of the once-per-second block;
-      - turn off unneeded NMEA sentences in the GPS module (GSV, GSA, VTG, GLL — TinyGPS++ uses only RMC and GGA)
-        → ~70 % less data on the line; command depends on the module (u-blox UBX-CFG-MSG / `$PUBX,40`,
-        MediaTek `$PMTK314`), send it in `setup()` on every start — temporary setting in the module's RAM, deliberately
-        not saved permanently (no UBX-CFG-CFG), so a power cycle or a new module just returns to the defaults;
-        tested with the tool `tools/gps_passthrough/` (keys `m` / `d`, data rate in B/s);
+      - Done (2026-12-26, +232 B flash, RAM unchanged): `gpsMinimalSentences()` at the end of `setup()` turns off
+        the NMEA sentences TinyGPS++ doesn't use (GSV, GSA, VTG, GLL — only RMC and GGA remain) → ~70 % less data
+        on the line (~500–600 → ~150 B/s). u-blox `$PUBX,40,<msg>,0,0,0,0,0,0` — the same commands as
+        `tools/gps_passthrough/` (keys `m` / `d`, data rate in B/s), as complete strings with precomputed checksums
+        in PROGMEM (no `snprintf`, ~1.5 KB), 50 ms gaps, sent no earlier than 1 s after power-up (module boot).
+        Temporary setting in the module's RAM, deliberately not saved permanently (no UBX-CFG-CFG), so a power cycle
+        or a new module just returns to the defaults (and `setup()` runs again at the same power-up); another
+        module type (MediaTek would need `$PMTK314`) ignores it and just sends more data.
+        Open: if the GPS module alone gets reset (e.g. the planned GPS reset after no valid sentences, section 4a),
+        send it again after the reset (add `gpsMinimalSentences()` there).
+        Check on the device: `GPS: RMC+GGA only` on Serial at start; the data rate drops ~4× (`charsProcessed` per
+        10 s, counted in `gps.cpp`) — and `display()` should no longer stretch to ~300 ms (less SoftwareSerial interrupt time);
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
 - [ ] **Show only fresh data on the `akt:` line** (`display.cpp`): print the position only if
       `gps.location.isValid() && gps.location.age() < 2000`, otherwise dashes.
