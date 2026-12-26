@@ -26,7 +26,7 @@
 //        Needed only for display texts with diacritics (+ a matching language class of the library).
 //   OFF: lcd is the plain LCDI2C base class, lines are written as raw ASCII bytes
 //        (setCursor + write per char). Saves ~1.5 KB flash, 18 B RAM.
-//        All display texts must be plain ASCII (no diacritics), lines are max 20 chars.
+//        All display texts must be plain ASCII (no diacritics), lines are max LCD_COLS chars.
 //#define FEATURE_LCD_UTF8
 
 // ----------
@@ -66,6 +66,16 @@ extern uRTCLib rtc;
 extern AT24C32 eeprom;
 
 // lcd display (class depends on FEATURE_LCD_UTF8)
+// display size - used by lcd (main.cpp) and the line helpers in display.cpp (blankLine, lcdLine, shadow buffer)
+// NOTE: the screen layouts in display.cpp (fixed positions like buf + 12, 4 lines per screen) are made for 20x4,
+// another size (e.g. 16x2) needs its own layouts - changing these constants alone is not enough
+constexpr uint8_t LCD_COLS = 20; // chars per line
+constexpr uint8_t LCD_ROWS = 4;  // lines
+
+// size of a line buffer char buf[] in display.cpp: LCD_COLS + '\0' + margin for a value longer than its field
+constexpr uint8_t LCD_BUF_SIZE = 32;
+static_assert(LCD_BUF_SIZE > LCD_COLS, "LCD_BUF_SIZE must hold a whole line + '\\0'");
+
 #ifdef FEATURE_LCD_UTF8
 typedef LCDI2C_Generic LcdDisplay;
 #else
@@ -139,7 +149,7 @@ int testRtc();
 // common parameters of the print functions:
 // reserve   - how many places to reserve for right-aligning the output (pad with spaces)
 // terminate - true = write '\0' after the output (complete string),
-//             false = no '\0', e.g. to write into the middle of a line prefilled by fillUpToN()
+//             false = no '\0', e.g. to write into the middle of a line prefilled by blankLine()
 
 // print fixed-point number (value / 10^decimals) into char buf[], e.g. (-25, 1) -> "-2.5"
 // common formatter behind printInt() and printFloat(); use directly for "x10" style integers

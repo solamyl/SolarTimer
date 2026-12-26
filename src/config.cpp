@@ -105,15 +105,13 @@ void Config_s::debugPrint() const
 // return: 0=OK, -1=error, or >0 errors from getLastError()
 int testEeprom()
 {
-    unsigned long nowTS = millis();
+    // read only - no write wear (AT24C32 ~1 million writes per page; the old test wrote one byte right after
+    // the config, i.e. into the same 32 B page, on every redraw of the diagnostic screen)
+    uint8_t stored[sizeof(Config_s)];
+    int n = eeprom.readBuffer(0, stored, sizeof(stored));
 
-    int idx = sizeof(Config_s); //write directly after the config struct
-    uint8_t val = nowTS & 0xff;
-
-    eeprom.write(idx, val);
-    
-    /** 
-     * getLastError() - returns result from the last performed operation. 
+    /**
+     * getLastError() - returns result from the last performed operation.
      * The meaning of the values are:
      *  0 .. success
      *  1 .. length to long for buffer
@@ -124,10 +122,13 @@ int testEeprom()
     int err = eeprom.getLastError();
     if (err)
         return err;
+    if (n != sizeof(stored))
+        return -1; // incomplete read
 
-    if (eeprom.read(idx) != val)
-        return -1;
+    // the stored config must match the one in RAM - except a change not saved yet (RAM CRC invalid:
+    // e.g. gpsSync() stored a new position in this loop() pass, loop() saves it at the start of the next one)
+    if (config.isCrcValid() && memcmp(stored, &config, sizeof(stored)) != 0)
+        return -1; // content differs
 
-    err = eeprom.getLastError();
-    return err;
+    return 0;
 }

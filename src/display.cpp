@@ -44,32 +44,41 @@ uint8_t screenSequence[] = {0x11,
 
 
 
-// fill rest of the line with "spaces", up to given "N" nuber of characters
-// longer lines than N will be truncated to N
-void fillUpToN(char * buf, uint8_t n)
+// prepare an empty display line in buf (char buf[LCD_BUF_SIZE]): LCD_COLS spaces + '\0'
+// the line is then built by writing at fixed positions (print functions with terminate=false),
+// the gaps stay spaces. No truncation needed before lcdLine() - it shows max. LCD_COLS chars.
+static void blankLine(char * buf)
 {
-    uint8_t i = 0;
-    while (i < n && buf[i] != '\0')
-        ++i;
-    while (i < n)
-        buf[i++] = ' ';
-
-    buf[i] = '\0';
+    memset(buf, ' ', LCD_COLS);
+    buf[LCD_COLS] = '\0';
 }
 
 
 // LCD line output (see FEATURE_LCD_UTF8 in globals.h)
-// lcdHome() = start drawing at the first row, lcdLine(buf) = print one line and move to the next row
+// lcdHome() = start drawing at the first row, lcdLine(buf) = print one line and move to the next row,
+// lcdFullRedraw() = draw also the lines after the first one (the screens return early if false)
 #ifdef FEATURE_LCD_UTF8
+
+// no shadow buffer here - every line is sent whole (~30-75 ms): the first line (time) every second,
+// the others only on a full refresh (key press, config change, re-calc)
+static bool lcdFullRedraw()
+{
+    return refreshScreen;
+}
+
 
 static void lcdHome()
 {
+    // no wrapping: chars beyond the last (LCD_COLS-th) column are dropped (a too long line must not continue on the next row);
+    // set here (cheap, just a flag) to keep all UTF-8 handling in this file
+    lcd.setAutoNewLine(false);
     lcd.home();
 }
 
+
 static void lcdLine(const char * buf)
 {
-    lcd.println(buf); // UTF-8 decoding + line handling by the library
+    lcd.println(buf); // UTF-8 decoding + line handling by the library (max. LCD_COLS chars, see lcdHome)
 
     // call often
     pollGps(); // a line takes ~75 ms (more than the GPS buffer lasts), but the library can't be split per char
@@ -80,28 +89,67 @@ static void lcdLine(const char * buf)
 // row for the next lcdLine()
 static uint8_t lcdRow = 0;
 
+// shadow buffer = what is on the display now; lcdLine() writes only the chars that differ
+// (a normal second changes a few digits: display() from ~130 ms to a few ms, ~95 % less I2C traffic;
+// one char = 6 separate I2C transfers in the LCD library). '\0' = unknown (never drawn) -> written for sure.
+// Only lcdLine() may write to the display (lcd.init() in setup() is before the first draw, backlight doesn't
+// change the content) - otherwise the shadow would not match and the changed chars would stay on the display.
+static char lcdShadow[LCD_ROWS][LCD_COLS];
+
+
+// with the shadow buffer only the changed chars are sent -> redraw all lines every second
+// (e.g. "doba behu", "serizeni pred" keep running); always true, the compiler drops the checks
+static bool lcdFullRedraw()
+{
+    return true;
+}
+
+
 static void lcdHome()
 {
     lcdRow = 0;
+
+    // once in ~60 redraws (~1 min) redraw everything - repairs a char garbled e.g. by a spike on the I2C bus
+    static uint8_t redraws = 0;
+    if (++redraws >= 60) {
+        redraws = 0;
+        memset(lcdShadow, 0, sizeof(lcdShadow));
+    }
 }
 
-// write raw ASCII bytes, always the whole line of 20 chars (pad with spaces after the string end)
-// cursor is set for every row - rows of 20x4 display are not consecutive in the display memory
+
+// write raw ASCII bytes, always the whole line of LCD_COLS chars (pad with spaces after the string end)
+// - only the chars that differ from the shadow buffer; the cursor moves on by itself after a write,
+//   so it is set only at the start of each run of changed chars
+// cursor is set with the row - display rows are not consecutive in the display memory (20x4: 0x00, 0x40, 0x14, 0x54)
 static void lcdLine(const char * buf)
 {
-    lcd.setCursor(0, lcdRow);
-    for (uint8_t i = 0; i < 20; ++i) {
+    char * shadow = lcdShadow[lcdRow];
+    bool cursorHere = false; // is the display cursor at position i?
+    
+    for (uint8_t i = 0; i < LCD_COLS; ++i) {
         char c = *buf;
         if (c != '\0')
             ++buf;
         else
             c = ' ';
+
+        if (shadow[i] == c) {
+            cursorHere = false; // skipped -> the cursor stays behind
+            continue;
+        }
+
+        if (!cursorHere) {
+            lcd.setCursor(i, lcdRow);
+            cursorHere = true;
+        }
         lcd.write(c);
+        shadow[i] = c;
 
         // call often
-        pollGps(); // one char = 6 I2C transfers (~3.5 ms), a line ~75 ms > 67 ms the GPS buffer lasts
+        pollGps(); // one char = 6 I2C transfers (~1.6 ms); a full redraw (~130 ms) > 67 ms the GPS buffer lasts
     }
-    lcdRow = (lcdRow + 1) & 3; // 4 rows
+    lcdRow = (lcdRow + 1u) % LCD_ROWS; // after the last row the first one (unsigned, power of 2 -> just & mask)
 }
 
 #endif
@@ -141,9 +189,8 @@ bool switchExpectedSoon(const DateTime& nowUtc)
     }
 
     if (isComming) {
-        char buf[32];
-        buf[0] = '\0';
-        fillUpToN(buf, 20);
+        char buf[LCD_BUF_SIZE];
+        blankLine(buf);
 
         printString(buf, isComming == 1 ? "ZAPNUTI ZA" : "VYPNUTI ZA", 0, false);
         //printString(buf + 3, "PNUTI ZA", 0, false);
@@ -169,12 +216,11 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
 
     // ========= LINE 1 - local date/time
     DateTime nowLocal = localDateTime(nowUtc);
-    char buf[32];
+    char buf[LCD_BUF_SIZE];
 
     if (!switchExpectedSoon(nowUtc)) {
         // switch is not comming, normal msg
-        buf[0] = '\0';
-        fillUpToN(buf, 20);
+        blankLine(buf);
 
         printDate(buf, nowLocal, 3, false);
         printTime(buf + 12, nowLocal, 3, false);
@@ -182,12 +228,11 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
         lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
-    if (!refreshScreen)
+    if (!lcdFullRedraw())
         return;
 
     // ========= LINE 2 - vyska slunce / zpoždění spínače
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
 
     if (subScreen == 1) {
         printString(buf, "slunce", 0, false);
@@ -206,8 +251,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     lcdLine(buf);
 
     // ========= LINE 3 - zapad
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
 
     printString(buf, "zapad", 0, false);
     printTime(buf + 9, sunsetTimeLocal, 2, false);
@@ -217,8 +261,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     lcdLine(buf);
 
     // ========= LINE 4 - sviceni
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     
     printString(buf, "sviceni", 0, false);
     printTime(buf + 9, switchOnTimeLocal, 2, false);
@@ -237,11 +280,10 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     lcdHome();
 
     // ========= LINE 1 - GPS signal quality
-    char buf[32];
+    char buf[LCD_BUF_SIZE];
     if (!switchExpectedSoon(nowUtc)) {
         // switch is not comming, normal msg
-        buf[0] = '\0';
-        fillUpToN(buf, 20);
+        blankLine(buf);
 
         printString(buf, "GPS", 0, false);
 
@@ -258,36 +300,31 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     }
 
     // ========= LINE 2 - current position
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
 
     printString(buf, "akt:", 0, false);
     printFloat(buf + 5, gps.location.lat(), 4, false, 7, false);
     buf[12] = ',';
     printFloat(buf + 13, gps.location.lng(), 4, false, 7, false);
     
-    fillUpToN(buf, 20); //for sure
     lcdLine(buf);
 
     // když není potřeba refreshovat vše, ukonči
-    if (!refreshScreen)
+    if (!lcdFullRedraw())
         return;
 
     // ========= LINE 3 - stored position
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
 
     printString(buf, "pam:", 0, false);
     printFloat(buf + 5, config.latitude, 4, false, 7, false);
     buf[12] = ',';
     printFloat(buf + 13, config.longitude, 4, false, 7, false);
     
-    fillUpToN(buf, 20); //for sure
     lcdLine(buf);
 
     // ========= LINE 4 - rtc sync
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
 
     printString(buf, "serizeni pred", 0, false);
     if (datetimeSetTS > 0)
@@ -295,7 +332,6 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     else
         printString(buf + 18, "--", 0, false);
     
-    fillUpToN(buf, 20); //for sure
     lcdLine(buf);
 }
 
@@ -307,36 +343,31 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
     // začátek obrazovky
     lcdHome();
 
-    char buf[32];
+    char buf[LCD_BUF_SIZE];
     if (!switchExpectedSoon(nowUtc)) {
         // switch is not comming, normal msg
-        buf[0] = '\0';
-        fillUpToN(buf, 20);
+        blankLine(buf);
         printString(buf, "GPS pozice/cas", 0, false);
         printString(buf + 16, testGps() ? "FAIL" : "OK", 4, false);
         lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
-    if (!refreshScreen)
+    if (!lcdFullRedraw())
         return;
 
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "RTC hodinky", 0, false);
     printString(buf + 16, testRtc() ? "FAIL" : "OK", 4, false);
     lcdLine(buf);
 
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "EEPROM config", 0, false);
     printString(buf + 16, testEeprom() ? "FAIL" : "OK", 4, false);
     lcdLine(buf);
 
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "doba behu", 0, false);
     printDelay(buf + 12, uptimeSecs, 8, false);
-    fillUpToN(buf, 20); //for sure
     lcdLine(buf);
 }
 
@@ -348,40 +379,33 @@ void versionInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     // začátek obrazovky
     lcdHome();
 
-    char buf[32];
+    char buf[LCD_BUF_SIZE];
     if (!switchExpectedSoon(nowUtc)) {
         // switch is not comming, normal msg
-        buf[0] = '\0';
-        fillUpToN(buf, 20);
+        blankLine(buf);
         printString(buf, appVersion, 0, false);
-        fillUpToN(buf, 20); //for sure
         lcdLine(buf);
     }
     // když není potřeba refreshovat vše, ukonči
-    if (!refreshScreen)
+    if (!lcdFullRedraw())
         return;
 
 #if 1
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "build: " __DATE__, 0, false);
     lcdLine(buf);
 #else
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "build", 0, false);
     printString(buf + 9, __DATE__, 11, false);
-    fillUpToN(buf, 20); //for sure
     lcdLine(buf);
 #endif
 
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "solamyl@seznam.cz", 0, false);
     lcdLine(buf);
 
-    buf[0] = '\0';
-    fillUpToN(buf, 20);
+    blankLine(buf);
     printString(buf, "github.com/solamyl/", 0, false);
     lcdLine(buf);
 }

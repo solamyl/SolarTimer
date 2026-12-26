@@ -59,8 +59,8 @@ public:
 extern Config_s config;
 
 
-// test if eeprom is working
-// return: 0=OK, -1=error, or >0 errors from getLastError()
+// test if eeprom is working - read only: the stored config must be readable and the same as config in RAM
+// return: 0=OK, -1=incomplete read or content differs, or >0 errors from getLastError()
 int testEeprom();
 
 

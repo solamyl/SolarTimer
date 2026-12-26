@@ -130,6 +130,18 @@ Memory saving (2026-12-25): **−1538 B flash, −18 B RAM**. All display lines 
 - Tested on the real display 2026-12-25 (UTF-8 and switch delay off): all screens show correctly.
 - Display texts must stay plain ASCII. A special character can be written by its code in the HD44780 character ROM
   (e.g. `°` = `0xDF` in the common A00 ROM — not verified on this display).
+- Line building (2026-12-26, −70 B): each line starts with `blankLine(buf)` (`memset` 20 spaces + `'\0'`, was
+  `buf[0] = '\0'; fillUpToN(buf, 20);` 18×), then the print functions write at fixed positions (`terminate=false`),
+  the gaps stay spaces. The prefill is needed (gaps between fields, `buf` is an uninitialized stack array);
+  truncating to 20 before `lcdLine()` is not (6× `fillUpToN(buf, 20); //for sure` removed): `lcdLine()` shows max.
+  20 chars, the UTF-8 variant has `lcd.setAutoNewLine(false)` (in its `lcdHome()`) — the library drops chars beyond
+  the 20th column instead of continuing on the next row (truncating bytes would be wrong there anyway: a letter
+  with diacritics is 2 bytes in UTF-8).
+- Display size in constants (2026-12-26, `globals.h` next to `LcdDisplay`): `LCD_COLS` = 20, `LCD_ROWS` = 4,
+  `LCD_BUF_SIZE` = 32 (line buffer: a line + `'\0'` + margin for a value longer than its field, `static_assert`).
+  Used by `lcd(0x27, LCD_COLS, LCD_ROWS)` in `main.cpp` and the line helpers in `display.cpp` (`blankLine`,
+  `lcdLine`, shadow buffer, row wrap `(lcdRow + 1u) % LCD_ROWS` — unsigned, so it compiles to a mask like the
+  old `& 3`; a signed `% 4` cost +12 B). The screen layouts (fixed positions) are still made for 20×4.
 - Switch `FEATURE_LCD_UTF8` brings the UTF-8 output back (only for texts with diacritics; they would also need a
   matching language class of LCDI2C_Multilingual and custom characters on the HD44780 — more flash).
 
@@ -138,6 +150,31 @@ Memory saving (2026-12-25): **−1538 B flash, −18 B RAM**. All display lines 
   | `FEATURE_LCD_UTF8` on (= code before 2026-12-25) | 28666 B | 1645 B |
   | off, `lcd` still `LCDI2C_Generic` | 28168 B (−498 B) | 1646 B |
   | **off, `lcd` = `LCDI2C`** (default) | **27128 B (−1538 B)** | **1627 B (−18 B)** |
+
+### LCD shadow buffer (`display.cpp`)
+2026-12-26 (+104 B flash, +81 B RAM): `lcdLine()` keeps a copy of the display content (`lcdShadow[4][20]`) and writes
+only the chars that differ; the cursor is set only at the start of each run of changed chars (it moves on by itself
+after a write). Why: the LCD library sends every char as 6 separate I²C transfers (`send` → 2× `write4bits`, each
+expander write + enable pulse) ≈ 1.6 ms, so a full redraw of 80 chars took ~130 ms (measured; up to ~300–350 ms
+when it overlapped the GPS data burst — the SoftwareSerial RX interrupt takes ~1 ms per received char).
+A normal second changes only a few digits → `display()` a few ms, ~95 % less I²C traffic (fewer chances for a spike
+to hit a transfer), buttons polled almost continuously. A screen change still redraws (almost) everything.
+- `'\0'` in the shadow = unknown → always written: zero-initialized at start (`lcd.init()` in `setup()` is before
+  the first draw), and every ~60 redraws (~1 min) `lcdHome()` clears it → full redraw repairs a char garbled e.g. by
+  a spike on the bus.
+- All screen lines are redrawn every second (2026-12-26, −40 B): the screens return after the first line only if
+  `lcdFullRedraw()` is false — `true` with the shadow buffer (the checks are optimized away), `refreshScreen` with
+  `FEATURE_LCD_UTF8` (no shadow there, every line is sent whole, so lines 2–4 only on a full refresh as before).
+  Before, everything after the first line stood still until a key press / config change / re-calc
+  (e.g. "doba behu", "serizeni pred", the stored position). The diagnostic screen now runs `testRtc()` (I²C read)
+  and `testEeprom()` (read only, see [EEPROM](#eeprom-config-storage)) every second.
+- Tested on the real display 2026-12-26: all screens and switching between them draw correctly, the per-second
+  lines run; `display()` 1–4 ms on a normal second (Serial log).
+- Only `lcdLine()` may write to the display, otherwise the shadow wouldn't match (backlight on/off is fine — it
+  doesn't change the content). Not for `FEATURE_LCD_UTF8` (the library writes whole lines).
+- The LCD library itself has no such buffer (`LCDI2C_Multilingual` 2.1.0: `write()` goes straight to I²C; only
+  `cgramLetters[8]` caches custom chars in CGRAM; its demo "scrolling" is paging: `print(text, pause)` waits and
+  `clear()`s; `scrollDisplayLeft/Right` is the HD44780 hardware shift of its 40-char DDRAM window).
 
 ### Number formatting (`print.cpp`)
 One formatter for all number output (2026-12-25: **−214 B flash, −12 B RAM**, 26628 → 26414 B):
@@ -156,6 +193,7 @@ One formatter for all number output (2026-12-25: **−214 B flash, −12 B RAM**
 - `printDelay` — table of units in flash (`86400/3600/60/1` + `"dnihodminsec"`) instead of 4 branches;
   output identical (checked 0–200 000 s).
 - `printDate` / `printTime` share `put2()` (2 digits with leading zero).
+- Tested on the real display 2026-12-26: all screens correct (lat/lon, sun altitude, "serizeni pred", "doba behu").
 
 ### Sun event calculation (`gps.cpp`)
 `calculateSwitchTimes()` refactored 2026-12-26: **−1210 B flash**, RAM unchanged, 26414 → 25204 B
@@ -212,6 +250,19 @@ relay drops anyway, so an immediate switch-on wouldn't prevent the blink. It is 
 - `config.switchTimeDelay` stays in `Config_s` → EEPROM layout unchanged, the config stays valid when switching the
   feature (with the feature off the stored value is kept but ignored).
 
+### EEPROM (config storage)
+AT24C32 on the DS3231 module: 4 KB, 32 B pages, ~1 million write cycles (Atmel/Microchip; cheap clones may be
+lower; on these chips the endurance typically counts per page — writing one byte rewrites its whole page),
+write cycle up to 10 ms. `Config_s` = 18 B at address 0 (page 0), written whole by `saveData()`.
+- Writes: +/− on the settings screens (each press), GPS position (new best HDOP, and the first good fix after each
+  restart), RESET button. A few per day at most → no wear concern (10/day ≈ 270 years).
+- The diagnostic test `testEeprom()` is **read only** since 2026-12-26 (+2 B): it reads the stored config and
+  compares it with the RAM copy → "EEPROM config OK" = the chip answers and the stored config matches.
+  A change not saved yet (RAM CRC invalid, e.g. `gpsSync()` stored a position in this `loop()` pass, saved at the
+  start of the next one) is checked for readability only. The old test wrote a byte at address 18 — the same page as
+  the config — on every redraw of the diagnostic screen; with a per-second redraw that would wear out the page in
+  ~12 days.
+
 ### Hardware (done)
 - RC snubber directly on the contactor coil terminals A1–A2: ready-made RC absorber module
   (RC + varistor, AC/DC 5–400 V, GME) on A1–A2, wires 10–15 cm (terminals on opposite sides).
@@ -236,7 +287,7 @@ AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](doc
 ### Plan (order of work)
 1. Test the current code on a test setup first.
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 82.6 % (2026-12-26), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 83.4 % (2026-12-26), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -257,10 +308,9 @@ Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware
 Analysis of `firmware.elf` 2026-12-23/24 (avr-size / avr-nm): flash 29654 / 30720 B (96.5 %),
 RAM 1649 / 2048 B (80.5 %; `.data` 770 B, `.bss` 879 B). Savings are estimates — LTO can shift them ±30 %,
 rebuild after each step. Float math for the sun position (SolarCalculator) is needed, little to save there.
-Now (2026-12-26): flash 25382 B (82.6 %), RAM 1606 B (78.4 %) — done steps (`-mcall-prologues`, LCD without UTF-8,
+Now (2026-12-26): flash 25628 B (83.4 %), RAM 1687 B (82.4 %; +80 B LCD shadow buffer) — done steps (`-mcall-prologues`, LCD without UTF-8,
 switch delay off, one number formatter, sun event calculation) are in [Implementation notes](#implementation-notes).
 - [ ] Relay switching without the delay — confirm at a real switch-on/off (screens already tested 2026-12-25).
-- [ ] Check the screens after the new number formatter (lat/lon, sun altitude, "serizeni pred", "doba behu").
 - [ ] Check the switch times after the [sun event refactor](#sun-event-calculation-gpscpp): ON/OFF and
       sunset/sunrise on the display vs the previous version; around midnight, noon and the DST change;
       re-calc at solar noon ("calc: switch times" on Serial at noon, the relay stays on with e.g. +20° in winter); all-day OFF (in June below ~−16°, in December below ~−63° — the lowest sun at 50° N; ON = OFF time on the display, relay stays off at midnight).
@@ -293,8 +343,8 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
 
 #### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 0.5–0.8 KB flash in total)
-- [ ] **Display line building** (est. 250–400 B): 16× `fillUpToN` → `printString` → `lcdLine` pattern
-      → `lineStart(label_P)` / `lineEnd(row)`; diagnostic screen rows as a table `{label, test function}` + loop;
+- [ ] **Display line building** (est. 250–400 B): 18× `blankLine` → `printString(label)` → `lcdLine` pattern
+      → `lineStart(buf, label_P)` (blank line + label, labels from flash, see 2a); diagnostic screen rows as a table `{label, test function}` + loop;
       shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
 - [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
       → `dir = plus.wasPressed() - minus.wasPressed()` + one block with `clampAdd(v, step, lo, hi)`;
@@ -368,7 +418,8 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
       - Done (2026-12-26, +26 B flash): `pollGps()` (`main.cpp`) drains `ss` also inside long operations —
         after every LCD char in `lcdLine()` (`display()` takes up to ~300 ms: each char = 6 separate I²C
         transfers in the LCD library, ~3.5 ms; one row ~75 ms is already more than the 64 B buffer lasts, so
-        per row would not be enough; with `FEATURE_LCD_UTF8` only per row), at the start of `sunEvent()` (5 float
+        per row would not be enough; with `FEATURE_LCD_UTF8` only per row; with the [shadow buffer](#lcd-shadow-buffer-displaycpp)
+        only the changed chars are written), at the start of `sunEvent()` (5 float
         calculations in a row) and via `pollInputs()` (GPS + buttons) between the steps of the once-per-second block;
       - Done (2026-12-26, +232 B flash, RAM unchanged): `gpsMinimalSentences()` at the end of `setup()` turns off
         the NMEA sentences TinyGPS++ doesn't use (GSV, GSA, VTG, GLL — only RMC and GGA remain) → ~70 % less data
@@ -385,13 +436,6 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
 - [ ] **Show only fresh data on the `akt:` line** (`display.cpp`): print the position only if
       `gps.location.isValid() && gps.location.age() < 2000`, otherwise dashes.
-- [ ] **Faster LCD redraw — write only changed characters** (shadow buffer 80 B RAM, est. +60–100 B flash):
-      `lcdLine()` compares each char with what is on the display and writes (and sets the cursor) only on a
-      change; on a normal second only a few digits change → `display()` from ~300 ms to a few ms, ~95 % less
-      I²C traffic (fewer chances for a spike to hit a transfer, see [I2C robustness](#3-i2c-robustness)) and the
-      buttons are polled more often (a quick press during a 300 ms redraw can be missed). Invalidate the buffer
-      after `lcd.clear()` / `init()` / backlight on, or redraw everything once a minute in case a spike garbled the display.
-      (Not: I²C at 400 kHz — PCF8574 is specified for 100 kHz only, and the long cables.)
 - [ ] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
       on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
 
@@ -486,6 +530,13 @@ an Arduino pin with a P-MOSFET).
         front panel label: two lines instead of "SLUNCE = …". A few tens of bytes of flash.
         Could be a compile-time feature (`FEATURE_SEPARATE_OFF_ALTITUDE`, see [compile-time features](#compile-time-features)).
       - To switch off earlier in the morning, set a LOWER OFF altitude (e.g. −3.5°); 1° ≈ 6–8 min.
+- [ ] **Version for a 16×2 display** (cheaper/smaller). The size is already in `LCD_COLS` / `LCD_ROWS`
+      (`globals.h`), the line helpers follow it. Still needed: own screen layouts in `display.cpp` — today
+      4 lines per screen at fixed positions for 20 chars (e.g. date + time, "slunce -2.5 stupne",
+      "zapad 16:05-07:58", lat/lon "akt: 50.0000,14.5800" = 20 chars) → e.g. 2 lines per sub-screen, shorter
+      labels, positions as constants or `#if LCD_COLS == 16` branches; the "ZAPNUTI ZA" line; a compile-time
+      switch (e.g. `FEATURE_LCD_16X2`) setting the constants and the layouts. RAM: the shadow buffer shrinks to 32 B.
+      Row addresses are handled by the LCD library (`setCursor`).
 - [ ] Front panel label: remove the ZPOŽDĚNÍ line — the switch delay is off by default since 2026-12-25
       (keep a variant with it for builds with `FEATURE_SWITCH_DELAY`).
 - [ ] Front panel label: the drawing measures the angle to the sun's centre, but the setting is relative

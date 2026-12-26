@@ -42,7 +42,7 @@ uRTCLib rtc(0x68); //i2c addr
 AT24C32 eeprom(0x57); //i2c addr
 
 // lcd display
-LcdDisplay lcd(0x27, 20, 4);  // I2C address: 0x27; Display size: 20x4; class see FEATURE_LCD_UTF8
+LcdDisplay lcd(0x27, LCD_COLS, LCD_ROWS);  // I2C address: 0x27; size see LCD_COLS/LCD_ROWS, class FEATURE_LCD_UTF8 (globals.h)
 
 // buttons
 Button buttonSelect(9/*pin*/);
