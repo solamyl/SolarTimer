@@ -53,6 +53,17 @@
 
 // ----------
 
+// FEATURE_WATCHDOG - hardware watchdog: resets the Arduino when the program hangs (loop() not run for 8 s)
+//   ON:  last resort if the program freezes despite the I2C timeout (i2c.cpp). After the reset it starts as after
+//        a power-up: the relay is off for a few seconds, then it switches by the normal rules (incl. switch delay).
+//        ONLY with the new bootloader (env nano_new, Optiboot): the old Nano bootloader doesn't turn the watchdog
+//        off after a watchdog reset -> it resets again and again, the program never starts (until a power cycle).
+//        (The RESET procedure (buttons.cpp) restarts through the watchdog too - also with this feature OFF.)
+//   OFF: a frozen program stays frozen until a power cycle. Saves ~50 B flash.
+#define FEATURE_WATCHDOG
+
+// ----------
+
 
 #include <TinyGPSPlus.h>
 #include <uRTCLib.h>

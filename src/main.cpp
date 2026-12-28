@@ -11,6 +11,7 @@
  */
 
 #include <Arduino.h>
+#include <avr/wdt.h>
 
 #include <TinyGPSPlus.h>
 #include <SoftwareSerial.h>
@@ -84,6 +85,21 @@ static void gpsMinimalSentences()
 
 /**** MAIN ****/
 
+// watchdog off right after a reset, before the C runtime starts (section .init3): after a watchdog reset
+// (FEATURE_WATCHDOG or the RESET procedure in buttons.cpp) it stays on with the shortest timeout (16 ms)
+// and would reset the program again and again during the start.
+// Optiboot (nano_new) already does the same before it starts the program (MCUSR = 0, watchdog off), so this
+// is just a safety net for a board without a bootloader (uploaded by an ISP programmer). It doesn't help with
+// the old bootloader (nano_old) - that one loops before the program starts, see FEATURE_WATCHDOG (globals.h).
+// Always compiled in, also with FEATURE_WATCHDOG off (the RESET procedure restarts through the watchdog), ~10 B.
+void earlyInit() __attribute__((naked, used, section(".init3")));
+void earlyInit()
+{
+    MCUSR = 0; // WDRF (watchdog reset flag) must be cleared, otherwise the watchdog can't be turned off
+    wdt_disable();
+}
+
+
 void setup()
 {
     // put your setup code here, to run once:
@@ -150,6 +166,13 @@ void setup()
 
     // GPS: only the sentences we use
     gpsMinimalSentences();
+
+#ifdef FEATURE_WATCHDOG
+    // watchdog on - from now on loop() must run at least once in 8 s, otherwise reset (see globals.h);
+    // at the end of setup(): the start takes > 1 s (gpsMinimalSentences)
+    wdt_enable(WDTO_8S);
+    Serial.println(F("Watchdog: 8 s"));
+#endif
 }
 
 
@@ -178,6 +201,10 @@ static void pollInputs()
 
 void loop()
 {
+#ifdef FEATURE_WATCHDOG
+    wdt_reset(); // the program is alive (a loop() pass takes max. a few hundred ms, see the I2C timeout)
+#endif
+
     // put your main code here, to run repeatedly:
     // timestamp (from millis()) of the last screen update (not loop() run!!)
     static unsigned long last = 0;

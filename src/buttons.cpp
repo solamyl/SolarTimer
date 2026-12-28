@@ -50,14 +50,15 @@ void handleButtons()
         Serial.print("Restarting");
         delay(1);
 
-        // this should cause the device reboot
+        // this should cause the device reboot - set the watchdog for the shortest timeout and wait
+        // BUT: old bootloader does not disable watchdog after the restart, so it will cycle in restarts indefinitely
         wdt_enable(WDTO_15MS);   // shortest timeout
 
         while (true) {
             Serial.print(".");
             delay(1);
         }
-        // this place should be never reached
+        // this place should never be reached
     }
 
     // == SELECT ==
