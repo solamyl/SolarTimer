@@ -21,6 +21,12 @@
  *   d = write the clean default config (Config_s() defaults) with a correct CRC
  *   z = zero the whole config (all values 0, CRC 0 -> invalid, the correct CRC
  *       of all zeros is 0x6A0A)
+ *   p = write a fake position 50.000000 N, 15.000000 E with HDOP 99.99, correct CRC
+ *       (round numbers = recognizable as set by hand; central Bohemia, close enough
+ *       for roughly right switch times). Only position, HDOP and CRC are written,
+ *       everything else stays as stored (even if the stored CRC was invalid).
+ *       SolarTimer replaces the position at the first GPS fix (any real HDOP is
+ *       better than 99.99).
  * Nothing is written without a key - a reset/upload alone doesn't change anything.
  *
  * Serial Monitor: 115200 Bd. Upload it, do the change, then upload SolarTimer again.
@@ -160,6 +166,23 @@ void writeDefaults()
 }
 
 
+// p: write a fake position 50 N, 15 E (HDOP 99.99 - the first real GPS fix replaces it)
+void writeFakePosition()
+{
+    Config_s c;
+    if (!readConfig(c)) // everything else stays as stored
+        return;
+    c.latitude = 50.0;
+    c.longitude = 15.0;
+    c.hdop_x100 = 9999;
+    c.crc16 = calcCrc16(c);
+    if (!writeConfig(c))
+        return;
+    Serial.println(F("Fake position 50 N, 15 E written."));
+    showConfig();
+}
+
+
 // z: zero the whole config (CRC 0 doesn't match -> invalid)
 void zeroConfig()
 {
@@ -177,7 +200,7 @@ void setup()
     Serial.begin(115200);
     Wire.begin(); // the AT24C library doesn't call it (in SolarTimer the LCD library does)
 
-    Serial.println("");
+    Serial.println(F(""));
     Serial.println(F("=== SolarTimer EEPROM config ==="));
     Serial.println(F("keys:"));
     Serial.println(F("'r' = read config"));
@@ -185,6 +208,7 @@ void setup()
     Serial.println(F("'c' = correct CRC"));
     Serial.println(F("'d' = store defaults"));
     Serial.println(F("'z' = zero memory"));
+    Serial.println(F("'p' = fake position 50N 15E"));
     showConfig();
 }
 
@@ -198,6 +222,7 @@ void loop()
         case 'c': fixCrc(); break;
         case 'd': writeDefaults(); break;
         case 'z': zeroConfig(); break;
+        case 'p': writeFakePosition(); break;
         }
     }
 }

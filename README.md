@@ -50,7 +50,23 @@ same wiring). Upload the tool, use it with the serial monitor at 115200 Bd, then
 * [eeprom_config](tools/eeprom_config/) — shows the config stored in the EEPROM (position, HDOP, sun altitude,
   delay, CRC) and changes it for testing: `x` = invalidate (wrong CRC → SolarTimer resets the config to defaults
   at the next start), `c` = write the correct CRC for the stored values, `d` = write the clean default config,
-  `z` = zero all values (CRC 0 → invalid).
+  `z` = zero all values (CRC 0 → invalid), `p` = fake position 50° N, 15° E with HDOP 99.99 and a correct CRC, the rest
+  stays as stored (round numbers = recognizably set by hand; the first real GPS fix replaces it).
+* [stress_test](tools/stress_test/) — relay/contactor stress test (2026-12-27): switches the relay (contactor
+  coil) every 0.1–5 s (keys `1`–`6`, `p` pause) and meanwhile reads I²C all the time (RTC time + BCD/jump check,
+  optional write/read-back of the unused RTC alarm 2 registers — off by default, key `w`, a corrupted write can
+  spoil the RTC date — EEPROM bytes 0–63 read-only vs the first read, LCD ping
+  + stats on the LCD) and the GPS (RMC + GGA like SolarTimer, key `g` = all sentences; checksum, garbage, cut
+  sentences; an RX buffer `OVERFLOW` is an error too — SolarTimer reads the GPS and writes the LCD the same way — but
+  counted separately, its cause is slow polling (`maxGap` = longest time between buffer reads), not interference;
+  with all sentences on, overflows are expected: the SoftwareSerial interrupt takes most of the CPU during the burst). Counts timeouts /
+  NACKs / bad data, errors within 300 ms after a relay edge separately ("near"), clears the bus when SDA is held
+  low; key `l` re-inits the LCD (a garbled display that gets fine again = the LCD lost 4-bit sync); key `t` turns the I²C timeout off (= like SolarTimer now, a hung bus freezes it, LED D13 stops blinking).
+  Prints the number of resets since power-on (also `rst` on the LCD; the reset cause can't be read, Optiboot 4.4
+  clears it). Default env `nano_new`;
+  an optional 2 s watchdog (off by default, so a freeze stays visible — LED D13 stops; uncomment `build_flags = -D USE_WATCHDOG`
+  in its `platformio.ini`, only for `nano_new`); `-e nano_old` for a board with the old bootloader (never a watchdog: it loops
+  after a watchdog reset).
 
 ## Datasheets & references
 Local copies in [docs/](docs/), originals on the web:
@@ -88,7 +104,48 @@ Local copies in [docs/](docs/), originals on the web:
   [AM receiver DAEV6180B1COB.pdf](docs/AM%20receiver%20DAEV6180B1COB.pdf)
 
 ## User's manual
-TODO TOO
+TODO: screens, buttons, settings.
+
+### How the time and position are updated
+The timer needs two things for the switch times: the **time** (kept by the RTC clock, in UTC) and the
+**position** (latitude/longitude, stored in the EEPROM). Both come from the GPS automatically — nothing has
+to be set by hand. Everything below is checked once per second.
+
+**GPS signal quality.** The GPS reports HDOP (how good the satellite geometry is; lower = better). The GPS screen
+shows it as a percentage (`199/HDOP − 1`, max 100 %) and the number of satellites:
+`--%` / `--` = no data from the GPS module (wiring, power), `0%  0 satelitu` = the module works but sees no
+satellite (antenna, position, cold start — can take 15–30 min indoors). Without a fresh fix the `gps:` line shows
+dashes; `mem:` is the stored position (dashes = none stored yet).
+
+**Time (RTC).** The clock is set from GPS only with a fresh fix (position and time received within the last second):
+
+| GPS signal | GPS screen | the clock is set |
+|---|---|---|
+| best HDOP ever (better than the one stored with the position) | — | immediately |
+| HDOP < 2 | ≥ 98 % | every hour |
+| HDOP 2–4 | 48–98 % | after a restart, then every 7 days — only if it differs by ≥ 3 s |
+| HDOP 4–50 | 3–48 % | only when the clock is not set at all (year 2000, after a reset) |
+| HDOP > 80, no fix | 0 % | never |
+
+The RTC (DS3231) itself drifts at most ~1 min per year, so a resync once in a while is enough; setting it doesn't
+wear anything. The GPS screen line `serizeni pred` shows how long ago the clock was last checked against GPS
+(`--` = not since the restart).
+
+**Position.** Stored into the EEPROM together with its HDOP:
+- when the signal is better than ever before (lower HDOP than the stored one),
+- after a restart with HDOP < 4 (the first good fix),
+- when no position is stored yet, already with HDOP < 50.
+
+Otherwise it is not overwritten by worse data (after a restart at most once, and only with a good signal). Each store writes the EEPROM
+(16 B config, ~1 million writes) — in practice a few times after installation, then rarely.
+After a new time or position the switch times are recalculated right away; otherwise once per hour and at solar noon.
+
+**Without GPS** the timer keeps working from the RTC and the stored position (the RTC has its own battery).
+It cannot switch only when the clock was never set (year 2000) or no position is stored — after a reset
+it waits for the first GPS fix.
+
+**Reset** (SEL held 3 s): resets the settings (sun altitude, delay), forgets the position and clears the clock,
+then restarts — the time and position are then taken from the first usable GPS fix (HDOP < 50).
 
 ## Implementation notes
 Things already done that are worth knowing when changing the code later.
@@ -305,7 +362,7 @@ sends HDOP 99.99, time from its own clock). `age()` of a never valid value is `U
 
 ### Freeze after switching the lights off (2026-12)
 Installed in the street-lighting switchboard: the relay switches 230 V into the coil of a contactor,
-which switches the lamps of the whole street. After a few days the timer froze right after a switch-off:
+which switches the lamps of the whole street. The timer froze right at the **second switch-off** after installation (so roughly every 2nd switch-off, not a rare event):
 lamps went off, display stayed at "vypnutí za 1 sec", no button worked, not even the SEL 3 s reset.
 
 Most likely cause: interference spike when the relay breaks the contactor coil current (inductive load,
@@ -313,8 +370,47 @@ kV spike + arc on the relay contacts) → I²C bus gets confused (typically a sl
 AVR `Wire` waits forever (plain I²C has no timeout by design, see [UM10204](docs/UM10204.pdf) §4.2.2), because its timeout is disabled by default
 (`twi_timeout_us = 0` in framework-arduino-avr 5.2.0) → `loop()` stops, so buttons and the SEL reset stop too.
 
+### Stress test results
+With [tools/stress_test](tools/stress_test/):
+
+| date | I²C pull-ups | load | period | result |
+|---|---|---|---|---|
+| 2026-12-27 | 2× 4.7k | relay only | 1–2 s, 5 min | 0 I²C errors, 0 bad NMEA |
+| 2026-12-27 | 2× 4.7k | contactor, no RC snubber, 2 m cable | 1 s, 4 min (30 s without I²C timeout) | 0 errors, no freeze |
+| 2026-12-27 | 10k on SDA only (original) | relay only | 1 s … 0.1 s | 0 I²C errors (RTC, RTC write, EEPROM verified), but at **0.1 s the LCD gets garbled**; LCD re-init (key `l`) fixes it |
+| 2026-12-27 | 10k on SDA only | contactor without RC snubber right next to the relay / Arduino, USB power | — | 0 I²C errors, LCD garbled again, key `l` fixes it |
+| 2026-12-28 | 2× 4.7k | contactor without RC snubber right next to the relay / Arduino, USB power | 0.1 s, 1017 switchings | 0 errors, **LCD not garbled** (with 10k it got garbled within ~100–200 switchings) |
+| 2026-12-28 | 2× 4.7k | SCL/SDA shorted to GND by hand | taps / held 1 s | taps: short I²C errors, recovers; held 1 s: a corrupted write zeroed the RTC **date** (time kept running, battery keeps it over a power cycle) |
+| 2026-12-28 | 2× 4.7k | SCL/SDA shorted to GND by hand, RTC read only, **I²C timeout ON** | 2 taps + 1 s hold on each | timeouts / short reads / bus clears, **always recovers, no freeze**, RTC intact; GPS overflow + 1 bad CRC while SCL held (each LCD char = ~6 transfers × 25 ms timeout → ~150 ms without reading the GPS) |
+| 2026-12-28 | 2× 4.7k | SCL/SDA shorted to GND by hand, **I²C timeout OFF** | taps | SCL tap: nothing (no error, keeps running); **SDA tap: FREEZE** (relay stops, LED stops) = the switchboard freeze reproduced |
+| 2026-12-28 | 2× 4.7k | same, I²C timeout OFF, **watchdog 2 s on** | taps | this time the other way round: SDA taps → short read + bus clear (the tool's own recovery), keeps running; SCL taps → long waits (maxGap 57 → 203 ms), then **FREEZE → watchdog reset within ~2 s** (resets 4 → 5), the tool runs again |
+
+Conclusion so far: the switching doesn't corrupt the verified I²C transfers, but the LCD controller (HD44780 in 4-bit
+mode behind the PCF8574) loses nibble sync — one glitch on its E line or one flipped bit is enough, the PCF8574
+still ACKs, so nothing can detect it in software; every following character is garbage until `lcd.init()`.
+SolarTimer never re-inits the LCD, and its shadow buffer writes only changed chars → a garbled display would stay
+garbled until a restart. Only at 0.1 s so far (10× more edges per minute than at 1 s → likely just more chances). With the 2× 4.7k pull-ups
+no garbling in 1017 switchings vs ~100–200 with the original 10k on SDA only → the stronger pull-ups help a lot
+(sharper edges, a "stiffer" bus — a spike pulls it less); the periodic LCD re-init stays as a cheap safety net.
+In the switchboard the freeze came at the 2nd switch-off, in the test 0 errors in ~110 contactor switch-offs (with 2× 4.7k)
+→ either the 4.7k pull-ups already help, or the test differs: USB power from the PC (GND tied to the PC / protective earth,
+in the switchboard the IRM-10-5 output floats), no load on the contactor contacts (arc of the lamp current), cabling.
+Next: original state — 10k on SDA only, contactor without the RC snubber close to the relay, I²C timeout off (key `t`),
+power from the IRM-10-5 (laptop on battery or no PC), ideally a load on the contactor; then add the fixes one by one.
+A freeze may also be the CPU itself hit by the spike (not only a hung I²C bus) → only the watchdog covers that.
+
+Without the timeout a glitch on **either** line can freeze it — it depends on the moment it hits the transfer
+(first run: SDA froze, SCL didn't; second run the other way round). The bus is busy almost all the time (~460 RTC
+reads/s) and the Wire library without a timeout has several endless waits (transfer done, STOP sent, bus free);
+a hand tap bounces = dozens of pulses, so it can create a false START/STOP or a lost/extra clock that leaves the TWI
+in a state it never leaves. A short SCL low alone only stretches the clock (the master waits — longer `maxGap`),
+an SDA glitch while SCL is high = a START by "another master" (the TWI waits for its STOP).
+With the timeout on, all taps and 1 s holds recovered → **the I²C timeout + bus clear fixes this freeze**;
+the watchdog (2 s) is the last resort and worked. Note: even with `t` off the tool does a bus clear after errors it
+detects (short read, NACK) — SolarTimer does nothing, so it's more fragile than the tool in that mode.
+
 ### Plan (order of work)
-1. Test the current code on a test setup first.
+1. Test the current code on a test setup first ([tools/stress_test](tools/stress_test/) with the same contactor as in the switchboard).
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
 3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 83.6 % (2026-12-26), the software fixes need room.
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
@@ -331,6 +427,17 @@ Done: RC snubber on the contactor coil, I²C pull-ups 2× 4.7k — see [Hardware
       see §7.2 / §7.2.3 bus buffers): twist SDA with GND and SCL with VCC (or use UTP cable),
       100 nF between VCC and GND at the display, route them away from 230 V wires.
 - [ ] Optional: 100 nF from button inputs D7/D8/D9 to GND; ferrite rings on display/GPS cables.
+- [ ] Optional, interference over the power supply: at a switch-off the relay breaks the contactor coil AND the
+      contactor (40 A) breaks the lamp current on the same 230 V line that feeds the IRM-10-5. The lamps are LED with
+      switch-mode drivers: at switch-ON a big inrush (all input capacitors charging at once — short, but hundreds of A
+      in total → voltage dip / interference; check the contactor rating for LED loads, AC-5b or max. number of drivers,
+      inrush can weld the contacts); at switch-OFF the drivers are a capacitive/rectifier load, no big inductive spike
+      (only the long street cable) → at a switch-off (when it froze) the main suspect stays the contactor coil broken
+      by the relay contact (kV spike right next to the Arduino, now damped by the RC snubber). Fast spikes pass through the supply's transformer capacitance as common-mode
+      noise (the whole Arduino GND jumps) and go out over the front panel cables. → varistor 275 V AC + EMI filter
+      at the IRM-10-5 input, ferrite + 100 µF / 100 nF on the 5 V output at the Arduino.
+      Test it: Arduino powered from the IRM-10-5 from the same socket as the contactor (not from USB — the PC ground
+      hides this path), optionally a load with a motor (vacuum cleaner, drill) on the contactor contacts — the real lamp current can't be simulated.
 - Metal shielding is not a priority (interference comes mainly over wires, the relay is inside the box).
 
 ### 2. Memory savings
@@ -409,6 +516,15 @@ traffic, so a spike almost always hit a transfer; now ~1000× less RTC traffic, 
       Lines are only pulled LOW or released (INPUT_PULLUP), never driven HIGH.
       Call it at startup (DS3231 is battery-backed and may keep holding SDA through an Arduino reset)
       and after a timeout.
+- [ ] **Periodic LCD re-init** (confirmed by the [stress test](#stress-test-results) 2026-12-27: the display
+      gets garbled without any I²C error, `lcd.init()` fixes it): `lcd.init()` + `lcd.backlight()` state + shadow
+      buffer cleared (full redraw) e.g. once per minute and on every screen change (button press). `lcd.init()` takes
+      ~50–100 ms (HD44780 init delays) → poll the GPS around it. Est. 20–40 B flash.
+- [ ] **Verify RTC writes:** after `rtc.set()` in `gpsSync()` read the RTC back and compare with the GPS time
+      (± 1 s), repeat the write if it differs. Seen in the stress test 2026-12-28 (line held on GND for 1 s): a
+      corrupted write landed in the time registers and zeroed the date. An invalid date SolarTimer detects
+      (`rtcCurrentTime()` → year 2000 → resync at the next fix), but a valid-looking wrong time would be used for
+      switching until the next resync (1 h – 7 days).
 - [ ] After a timeout (`Wire.getWireTimeoutFlag()`): bus clear, re-init LCD (4-bit nibble sync may be lost),
       `Wire.clearWireTimeoutFlag()`, ignore the RTC values of that cycle — don't call `checkSwitch()`
       with time from a failed RTC read.
