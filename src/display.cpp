@@ -191,7 +191,10 @@ uint8_t getActiveScreen()
 bool switchExpectedSoon(const DateTime& nowUtc)
 {
     int8_t isComming = 0; //0=none, 1=ON, 2=OFF
-    long diff = timeToSwitch(nowUtc, true);
+    // empty switching interval (ON >= OFF) = the relay won't switch on -> no countdown. happens when time/position
+    // is not valid (switch times not calculated, both at their default = RTC's "not set" year 2000 -> "in 0 sec")
+    // or all day OFF (ON == OFF, see sunEvent)
+    long diff = switchOnTimeUtc < switchOffTimeUtc ? timeToSwitch(nowUtc, true) : -1;
     if (diff >= 0 && diff <= 300) {
         // switch ON is comming
         isComming = 1;

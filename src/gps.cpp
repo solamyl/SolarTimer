@@ -263,13 +263,15 @@ int gpsSync(const DateTime& nowUtc)
     // (each TinyGPS++ age() is inlined: millis() call + 32-bit compare, ~35 B per use)
     gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; // hdop + satellites (committed together from GGA)
     gpsFixFresh = gps.location.age() < GPS_FRESH_MS; // location is committed only from sentences with a fix
-    
+
     Serial.print("hdopFresh=");
     Serial.print(gpsHdopFresh);
     Serial.print(", hdop.valid=");
     Serial.print(gps.hdop.isValid());
     Serial.print(", hdop=");
     Serial.print(gps.hdop.value());
+    Serial.print(", config.hdop=");
+    Serial.print(config.hdop_x100);
     Serial.print(", fixFresh=");
     Serial.print(gpsFixFresh);
     Serial.print(", location.valid=");
