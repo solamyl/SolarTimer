@@ -42,7 +42,7 @@ uRTCLib rtc(0x68); //i2c addr
 AT24C32 eeprom(0x57); //i2c addr
 
 // lcd display
-LcdDisplay lcd(0x27, LCD_COLS, LCD_ROWS);  // I2C address: 0x27; size see LCD_COLS/LCD_ROWS, class FEATURE_LCD_UTF8 (globals.h)
+LcdDisplay lcd(LCD_I2C_ADDR, LCD_COLS, LCD_ROWS);  // address and size see globals.h, class FEATURE_LCD_UTF8 (globals.h)
 
 // buttons
 Button buttonSelect(9/*pin*/);
@@ -91,6 +91,9 @@ void setup()
     while (!Serial) {
         ;
     }
+
+    // I2C timeout - before the first transfer
+    i2cInit();
 
     // display init
     lcd.init();
@@ -168,6 +171,7 @@ void pollGps()
 static void pollInputs()
 {
     pollGps();
+    i2cCheck(); // after the I2C operations of the previous step (RTC, EEPROM, display)
     handleButtons();
 }
 

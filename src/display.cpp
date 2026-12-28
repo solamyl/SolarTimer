@@ -70,6 +70,56 @@ static void printLatLon(char * buf, bool valid, float lat, float lon)
 }
 
 
+static void lcdClearShadow(); // below, per FEATURE_LCD_UTF8
+
+
+#ifdef FEATURE_LCD_INIT_REIMPLEMENTATION
+
+// write one 4-bit nibble (upper 4 bits of n) to the LCD through the PCF8574 expander with an E pulse
+// (expander pins: P0=RS, P1=RW, P2=E, P3=backlight, P4-P7=data; RS=0 = instruction);
+// 2 bytes in one I2C transfer: E high, E low -> the LCD takes the nibble on the falling edge
+static void lcdNibble(uint8_t n)
+{
+    n |= backlightOn ? 0x08 : 0x00; // keep the backlight as it is
+    Wire.beginTransmission(LCD_I2C_ADDR);
+    Wire.write(n | 0x04);
+    Wire.write(n);
+    Wire.endTransmission();
+}
+
+#endif
+
+
+// get the display back in sync - a spike on the I2C bus can lose half of a byte (the display works in 4-bit mode,
+// one byte = 2 nibbles), then every following byte is shifted by a nibble and the display shows garbage.
+// The way see FEATURE_LCD_INIT_REIMPLEMENTATION (globals.h). Then everything is redrawn (shadow buffer cleared).
+void lcdReinit()
+{
+#ifdef FEATURE_LCD_INIT_REIMPLEMENTATION
+    // the HD44780 init sequence works from any state (datasheet fig. 24): 3x "8-bit mode" + "4-bit mode",
+    // then the settings - the same steps as LCDI2C::begin() (lcd.init()), without its delay(1000) and clear();
+    // the content (DDRAM) stays. Change it together with the library if it sets the display up differently.
+    // The library gives no reason for its delay(1000) (taken over from LiquidCrystal_I2C, probably), the datasheets
+    // need only 40 ms after power-up (HD44780; the power is stable long ago here) and the waits below.
+    lcdNibble(0x30);
+    delayMicroseconds(4500);
+    lcdNibble(0x30);
+    delayMicroseconds(4500);
+    lcdNibble(0x30);
+    delayMicroseconds(150);
+    lcdNibble(0x20); // 4-bit mode
+    lcd.command(0x28); // function set: 4-bit, 2 lines (= 4 lines of a 20x4), 5x8 font
+    lcd.command(0x0C); // display on, no cursor, no blinking
+    lcd.command(0x06); // entry mode: left to right, no display shift
+#else
+    lcd.init(); // ~1.1 s: delay(1000) inside, clears the display (it blinks)
+#endif
+
+    lcdClearShadow();
+    refreshScreen = true;
+}
+
+
 // LCD line output (see FEATURE_LCD_UTF8 in globals.h)
 // lcdHome() = start drawing at the first row, lcdLine(buf) = print one line and move to the next row,
 // lcdFullRedraw() = draw also the lines after the first one (the screens return early if false)
@@ -80,6 +130,12 @@ static void printLatLon(char * buf, bool valid, float lat, float lon)
 static bool lcdFullRedraw()
 {
     return refreshScreen;
+}
+
+
+static void lcdClearShadow()
+{
+    // no shadow buffer, refreshScreen does the full redraw
 }
 
 
@@ -98,6 +154,7 @@ static void lcdLine(const char * buf)
 
     // call often
     pollGps(); // a line takes ~75 ms (more than the GPS buffer lasts), but the library can't be split per char
+    i2cCheck();
 }
 
 #else
@@ -111,6 +168,15 @@ static uint8_t lcdRow = 0;
 // Only lcdLine() may write to the display (lcd.init() in setup() is before the first draw, backlight doesn't
 // change the content) - otherwise the shadow would not match and the changed chars would stay on the display.
 static char lcdShadow[LCD_ROWS][LCD_COLS];
+// an I2C timeout during this redraw -> skip the rest of it (with a stuck bus every char would take ~150 ms
+// = 6 transfers x 25 ms timeout, the whole screen ~12 s); everything is redrawn next time (shadow cleared)
+static bool lcdSkip = false;
+
+
+static void lcdClearShadow()
+{
+    memset(lcdShadow, 0, sizeof(lcdShadow)); // '\0' = unknown -> every char is written again
+}
 
 
 // with the shadow buffer only the changed chars are sent -> redraw all lines every second
@@ -124,12 +190,21 @@ static bool lcdFullRedraw()
 static void lcdHome()
 {
     lcdRow = 0;
+    lcdSkip = false;
 
-    // once in ~60 redraws (~1 min) redraw everything - repairs a char garbled e.g. by a spike on the I2C bus
+    // once in ~60 redraws (~1 min) redraw complete screen - repairs broken characters
+    // once in 1000 full redraws (~17 h, the exact number doesn't matter) reinitialize the display
+    // Counted redraws, not RTC time (works with invalid time too).
     static uint8_t redraws = 0;
+    static uint16_t fullRedraws = 0;
     if (++redraws >= 60) {
         redraws = 0;
-        memset(lcdShadow, 0, sizeof(lcdShadow));
+        if (++fullRedraws >= 1000) {
+            fullRedraws = 0;
+            lcdReinit(); // clears the shadow buffer too (FEATURE_LCD_INIT_REIMPLEMENTATION: ~11 ms, no blink)
+        }
+        else
+            lcdClearShadow();
     }
 }
 
@@ -143,7 +218,7 @@ static void lcdLine(const char * buf)
     char * shadow = lcdShadow[lcdRow];
     bool cursorHere = false; // is the display cursor at position i?
     
-    for (uint8_t i = 0; i < LCD_COLS; ++i) {
+    for (uint8_t i = 0; i < LCD_COLS && !lcdSkip; ++i) {
         char c = *buf;
         if (c != '\0')
             ++buf;
@@ -164,6 +239,8 @@ static void lcdLine(const char * buf)
 
         // call often
         pollGps(); // one char = 6 I2C transfers (~1.6 ms); a full redraw (~130 ms) > 67 ms the GPS buffer lasts
+        if (i2cCheck())
+            lcdSkip = true; // the display is resynced, shadow cleared -> the rest next time
     }
     lcdRow = (lcdRow + 1u) % LCD_ROWS; // after the last row the first one (unsigned, power of 2 -> just & mask)
 }

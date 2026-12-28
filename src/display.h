@@ -35,5 +35,9 @@ uint8_t getActiveScreen();
 // show info on display
 void display(const DateTime& nowUtc);
 
+// re-initialize the display (like lcd.init()) to get it back in sync after an I2C error,
+// and redraw everything on the next display(); own fast version or lcd.init(), see FEATURE_LCD_INIT_REIMPLEMENTATION
+void lcdReinit();
+
 
 #endif // __SOLARTIMER_DISPLAY_H__

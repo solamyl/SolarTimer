@@ -40,6 +40,19 @@
 
 // ----------
 
+// FEATURE_LCD_INIT_REIMPLEMENTATION - how lcdReinit() (display.cpp) gets the display back in sync
+//   (after an I2C timeout at once + once in ~17 h for sure; a lost half of a byte shifts every next byte -> garbage)
+//   ON:  own reimplementation of lcd.init() (the HD44780 init sequence), ~11 ms, no blink
+//        (the content stays, it is just redrawn).
+//        Written for the current LCDI2C library + PCF8574 I2C backpack wiring: P0=RS, P1=RW, P2=E,
+//        P3=backlight, P4-P7=data. Another library/backpack with a different wiring -> turn OFF (or fix lcdNibble()).
+//   OFF: lcd.init() from the library - always matches the library, but there is delay(1000) inside (+ 50 ms)
+//        and clear(): the program stands ~1.1 s (GPS data lost, buttons dead), the display blinks.
+//        Saves ~100 B flash.
+#define FEATURE_LCD_INIT_REIMPLEMENTATION
+
+// ----------
+
 
 #include <TinyGPSPlus.h>
 #include <uRTCLib.h>
@@ -77,6 +90,7 @@ extern AT24C32 eeprom;
 // another size (e.g. 16x2) needs its own layouts - changing these constants alone is not enough
 constexpr uint8_t LCD_COLS = 20; // chars per line
 constexpr uint8_t LCD_ROWS = 4;  // lines
+constexpr uint8_t LCD_I2C_ADDR = 0x27; // I2C address of the display's PCF8574 expander
 
 // size of a line buffer char buf[] in display.cpp: LCD_COLS + '\0' + margin for a value longer than its field
 constexpr uint8_t LCD_BUF_SIZE = 32;
@@ -112,6 +126,21 @@ void debugInfo();
 // call it during long operations too (LCD redraw ~300 ms, sun calculation): the SoftwareSerial RX buffer
 // (64 B) is full in ~67 ms at 9600 Bd, the rest of the NMEA data would be lost (checksum errors)
 void pollGps();
+
+
+// *** i2c.cpp ***
+// I2C timeout [us]: a transfer stuck e.g. by a spike from the contactor ends after this time instead of hanging
+// forever (SMBus minimum time-out, the same as tools/stress_test); see i2cCheck()
+constexpr uint32_t I2C_TIMEOUT_US = 25000;
+// number of I2C timeouts since restart (stops at 65535)
+extern uint16_t i2cNumTimeouts;
+
+// set the I2C timeout - call in setup() before the first I2C transfer
+void i2cInit();
+// check the I2C timeout flag, after a timeout: count it, release the bus (bus clear) and resync the display
+// call after I2C operations (pollInputs() in loop(), lcdLine() after every char)
+// return: true = there was a timeout (the operations since the last check may have failed)
+bool i2cCheck();
 
 
 // *** buttons.cpp ***
