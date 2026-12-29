@@ -18,7 +18,7 @@
 // ======== version ========
 // shown on the version screen (display.cpp); a "literal" macro, so it can be printed as F(APP_VERSION) -
 // in flash only, no RAM (each F() use is its own copy in flash - it is used once)
-#define APP_VERSION "SolarTimer v1.2.1"
+#define APP_VERSION "SolarTimer v1.3.0"
 
 
 // ======== compile-time features ========
