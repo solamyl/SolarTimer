@@ -21,9 +21,9 @@
 
 
 // european timezone CET (prague)
-static const TimeSpan TZ_offset(0, +01/*hh*/, 00/*mm*/, 0);
+static constexpr TimeSpan TZ_offset(0, +01/*hh*/, 00/*mm*/, 0);
 // EU summer time shift
-static const TimeSpan DST_offset(0, +01/*hh*/, 00/*mm*/, 0);
+static constexpr TimeSpan DST_offset(0, +01/*hh*/, 00/*mm*/, 0);
 
 
 // init the RTC (see globals.h)

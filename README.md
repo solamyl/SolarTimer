@@ -534,7 +534,7 @@ detects (short read, NACK) — SolarTimer does nothing, so it's more fragile tha
 1. Test the current code on a test setup first ([tools/stress_test](tools/stress_test/) with the same contactor as in the switchboard).
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
 3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, 83.6 % on 2026-12-26, now 89.7 % (2026-12-29, after the
-   I²C / watchdog / statistics fixes; RAM 76.8 %).
+   I²C / watchdog / statistics fixes; RAM 53.9 % after moving strings to `F()`).
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -578,7 +578,8 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
       All three verified on the board (2026-12-29).
 
 #### 2a. Build configuration & strings (low effort)
-- [ ] **Switchable debug output** (biggest flash saving, est. 2–3 KB): 217 `Serial.print*` calls.
+- [ ] **Switchable debug output** — measured, not needed now: the remaining 134 `Serial.print*` calls are
+      wanted output; disabling all Serial output would save 2514 B flash + 177 B RAM (2026-12-29). Keep as a reserve.
       Wrap them in macros that compile to nothing without `DEBUG_SERIAL`:
       ```cpp
       #ifdef DEBUG_SERIAL
@@ -602,7 +603,8 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
       diagnostic labels): all display texts as `F("…")` + a `printString` overload for flash strings, the version
       as the macro `APP_VERSION` (see [Persistent statistics & diagnostics](#persistent-statistics--diagnostics)).
       The other files (Serial texts) — the item above (done 2026-12-29).
-- [ ] **Smaller Serial buffers** (~100 B RAM): `Serial` object = 157 B incl. 2 × 64 B buffers →
+- [ ] **Smaller Serial buffers** — measured, not needed now: TX 32 / RX 16 saves 80 B RAM, 8 B flash (2026-12-29;
+      RAM is 54 %, a 16 B RX buffer could drop incoming chars). `Serial` object = 157 B incl. 2 × 64 B buffers →
       `build_flags = ${env.build_flags} -D SERIAL_TX_BUFFER_SIZE=32 -D SERIAL_RX_BUFFER_SIZE=16`
       (must be in `platformio.ini`, the core doesn't see `globals.h`).
       Keep SoftwareSerial 64 B RX buffer (GPS NMEA at 9600 Bd) and the I²C 32 B buffers (AT24C32 writes).
@@ -618,7 +620,8 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp` — the RTC part is shared as `rtcReset()` since 2026-12-29), `commitConfig()`
       (`updateCrc(); saveData();`), `rtcDateValid()` (same check in `rtcCurrentTime()` and `rtcTest()`, both in `rtc.cpp`).
-- [ ] `TZ_offset`/`DST_offset` as `constexpr`, `DateTime::daysInMonth` + `screenSequence` to PROGMEM (~25 B RAM).
+- [x] `TZ_offset`/`DST_offset` as `constexpr` (+ `constexpr` `TimeSpan` constructors): −72 B flash (no runtime init code), −8 B RAM (2026-12-29).
+      Not worth it: `DateTime::daysInMonth` + `screenSequence` to PROGMEM (18 B RAM, needs `pgm_read_byte()`).
 - Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
   `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
 

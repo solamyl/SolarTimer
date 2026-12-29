@@ -30,13 +30,13 @@
 
     public:
 
-        TimeSpan (const int32_t seconds = 0)
+        constexpr TimeSpan (const int32_t seconds = 0)
         : _seconds(seconds)
         {}
-        TimeSpan (const int16_t days, const int8_t hours, const int8_t minutes, const int8_t seconds)
+        constexpr TimeSpan (const int16_t days, const int8_t hours, const int8_t minutes, const int8_t seconds)
         : _seconds((int32_t)days * 86400L + (int32_t)hours * 3600 + (int32_t)minutes * 60 + seconds)
         {}
-        TimeSpan (const TimeSpan& copy)
+        constexpr TimeSpan (const TimeSpan& copy)
         : _seconds(copy._seconds)
         {}
         TimeSpan& operator=(const TimeSpan& copy)
