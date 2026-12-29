@@ -18,6 +18,15 @@
 #include "globals.h"
 
 
+// add delta to v, keep v within lo..hi interval
+static void clampAdd(int16_t &v, int16_t delta, int16_t lo, int16_t hi)
+{
+    v += delta;
+    if (v > hi) v = hi;
+    if (v < lo) v = lo;
+}
+
+
 // handle buttons
 // call often for being responsive
 void handleButtons()
@@ -57,65 +66,31 @@ void handleButtons()
         // this place should never be reached
     }
 
-    // == SELECT ==
-    if (buttonSelect.wasPressed()) {
+    // == SELECT, PLUS, MINUS ==
+    int8_t sel, plus, minus;
+    if ((sel = buttonSelect.wasPressed()))
         Serial.println(F("\n[SEL]"));
-        backlightTS = nowTS;
-        refreshScreen = true; //refresh always after keypress
+    if ((plus = buttonPlus.wasPressed()))
+        Serial.println(F("\n[+]"));
+    if ((minus = buttonMinus.wasPressed()))
+        Serial.println(F("\n[-]"));
 
-        if (!backlightOn) {
-            // just light up the display
-        }
-        else {
-            nextScreen(); //advance to the next screen
-        }
-    }
+    if (sel + plus + minus == 0)
+        return; //no button pressed
+
+    backlightTS = nowTS; //light 60s from now
+    refreshScreen = true; //redraw display after keypress
+    if (!backlightOn) //if backlight was not on
+        return; //just light up the display, don't process the keys
+
+    if (sel)
+        nextScreen(); //advance to the next screen
 
     uint8_t scr = getActiveScreen();
-
-    // == PLUS ==
-    if (buttonPlus.wasPressed()) {
-        Serial.println(F("\n[+]"));
-        backlightTS = nowTS;
-        refreshScreen = true; //refresh always after keypress
-    
-        if (!backlightOn) {
-            // just light up the display
-        }
-        else if (scr == 0x10) {
-            config.switchSunAltitude_x10 += 1;
-            if (config.switchSunAltitude_x10 > 900)
-                config.switchSunAltitude_x10 = 900;
-        }
+    if (scr == 0x10) //sun altitude +/-
+        clampAdd(config.switchSunAltitude_x10, (plus - minus), -900, 900);
 #ifdef FEATURE_SWITCH_DELAY
-        else if (scr == 0x11) {
-            config.switchTimeDelay += 10;
-            if (config.switchTimeDelay > 990)
-                config.switchTimeDelay = 990;
-        }
+    else if (scr == 0x11) //switch delay +/-
+        clampAdd(config.switchTimeDelay, (plus - minus) * 10, 0, 990);
 #endif
-    }
-
-    // == MINUS ==
-    if (buttonMinus.wasPressed()) {
-        Serial.println(F("\n[-]"));
-        backlightTS = nowTS;
-        refreshScreen = true; //refresh always after keypress
-
-        if (!backlightOn) {
-            // just light up the display
-        }
-        else if (scr == 0x10) {
-            config.switchSunAltitude_x10 -= 1;
-            if (config.switchSunAltitude_x10 < -900)
-                config.switchSunAltitude_x10 = -900;
-        }
-#ifdef FEATURE_SWITCH_DELAY
-        else if (scr == 0x11) {
-            config.switchTimeDelay -= 10;
-            if (config.switchTimeDelay < 0)
-                config.switchTimeDelay = 0;
-        }
-#endif
-    }  
 }
