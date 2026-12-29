@@ -86,31 +86,31 @@
 <polyline points="382,494 408,494" fill="none" stroke="#1a1a1a" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="387,500 403,500" fill="none" stroke="#1a1a1a" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="392,506 398,506" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="525,220 525,520 370,520" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="495,220 495,550 370,550" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="370,270 525,270" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="525" cy="270" r="4.5" fill="#1f5fa8"/>
-<polyline points="370,300 495,300" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="495" cy="300" r="4.5" fill="#1f5fa8"/>
-<polyline points="640,260 525,260" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="525" cy="260" r="4.5" fill="#1f5fa8"/>
-<polyline points="640,310 495,310" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="495" cy="310" r="4.5" fill="#1f5fa8"/>
-<text x="533" y="390.0" font-size="13" text-anchor="start" font-weight="bold" fill="#1f5fa8">SDA</text>
-<text x="487" y="390.0" font-size="13" text-anchor="end" font-weight="bold" fill="#1f5fa8">SCL</text>
-<polyline points="525,220 525,156.0" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="525,204.0 525,140" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<rect x="516" y="156.0" width="18" height="48" fill="white" stroke="#1a1a1a" stroke-width="2.2"/>
-<text x="541" y="176.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a"></text>
-<text x="539" y="176.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a">R1</text>
-<text x="539" y="193.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a">4k7</text>
+<polyline points="495,220 495,520 370,520" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="525,220 525,550 370,550" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="370,270 495,270" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="495" cy="270" r="4.5" fill="#1f5fa8"/>
+<polyline points="370,300 525,300" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="525" cy="300" r="4.5" fill="#1f5fa8"/>
+<polyline points="640,260 495,260" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="495" cy="260" r="4.5" fill="#1f5fa8"/>
+<polyline points="640,310 525,310" fill="none" stroke="#1f5fa8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="525" cy="310" r="4.5" fill="#1f5fa8"/>
+<text x="487" y="390.0" font-size="13" text-anchor="end" font-weight="bold" fill="#1f5fa8">SDA</text>
+<text x="533" y="390.0" font-size="13" text-anchor="start" font-weight="bold" fill="#1f5fa8">SCL</text>
 <polyline points="495,220 495,156.0" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="495,204.0 495,140" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <rect x="486" y="156.0" width="18" height="48" fill="white" stroke="#1a1a1a" stroke-width="2.2"/>
 <text x="511" y="176.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a"></text>
-<text x="481" y="176.0" font-size="14" text-anchor="end" font-weight="bold" fill="#1a1a1a">R2</text>
+<text x="481" y="176.0" font-size="14" text-anchor="end" font-weight="bold" fill="#1a1a1a">R1</text>
 <text x="481" y="193.0" font-size="14" text-anchor="end" font-weight="bold" fill="#1a1a1a">4k7</text>
-<polyline points="495,140 525,140" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="525,220 525,156.0" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="525,204.0 525,140" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="516" y="156.0" width="18" height="48" fill="white" stroke="#1a1a1a" stroke-width="2.2"/>
+<text x="541" y="176.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a"></text>
+<text x="539" y="176.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a">R2</text>
+<text x="539" y="193.0" font-size="14" text-anchor="start" font-weight="bold" fill="#1a1a1a">4k7</text>
+<polyline points="525,140 495,140" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="510.0" cy="140" r="4.5" fill="#1a1a1a"/>
 <polyline points="510.0,140 510.0,124" fill="none" stroke="#1a1a1a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="499.0,124 521.0,124" fill="none" stroke="#1a1a1a" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
@@ -274,6 +274,6 @@
 <text x="1173" y="904" font-size="12" text-anchor="start" font-weight="normal" fill="#1a1a1a">Sun-driven street light switch</text>
 <text x="1173" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#1a1a1a">Arduino Nano</text>
 <text x="1373" y="904" font-size="12" text-anchor="start" font-weight="normal" fill="#1a1a1a">Author: Štěpán Škrob</text>
-<text x="1373" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#1a1a1a">Rev. 3 · 2026-12-25</text>
+<text x="1373" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#1a1a1a">Rev. 4 · 2026-12-29</text>
 </g>
 </svg>

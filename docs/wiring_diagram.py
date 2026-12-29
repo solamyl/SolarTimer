@@ -175,7 +175,7 @@ line([(PR, right["GND"]), (PR + 25, right["GND"])])
 gnd(PR + 25, right["GND"])
 
 # ---------------- I2C bus ----------------
-SDA_X, SCL_X = 525, 495
+SDA_X, SCL_X = 495, 525   # SDA left, SCL right
 # LCD
 DX, DY, DW, DH = 120, 165, 220, 170
 box(DX, DY, DW, DH, "LCD 20×4 (2004A)", "I²C address 0x27")
@@ -199,22 +199,22 @@ vcc(RP + 25, rtc["VCC"])
 line([(RP, rtc["GND"]), (RP + 25, rtc["GND"])])
 gnd(RP + 25, rtc["GND"])
 
-# bus lines: vertical SCL / SDA wires, pull-ups R2 / R1 continue them straight up
+# bus lines: vertical SDA / SCL wires, pull-ups R1 / R2 continue them straight up
 PU_TOP, PU_BOT = 140, 220
 line([(SDA_X, PU_BOT), (SDA_X, rtc["SDA"]), (RP, rtc["SDA"])], BUS, 2.4)
 line([(SCL_X, PU_BOT), (SCL_X, rtc["SCL"]), (RP, rtc["SCL"])], BUS, 2.4)
-line([(DP, lcd["SDA"]), (SDA_X, lcd["SDA"])], BUS, 2.4)       # crosses SCL wire, no junction
+line([(DP, lcd["SDA"]), (SDA_X, lcd["SDA"])], BUS, 2.4)
 dot(SDA_X, lcd["SDA"], BUS)
-line([(DP, lcd["SCL"]), (SCL_X, lcd["SCL"])], BUS, 2.4)
+line([(DP, lcd["SCL"]), (SCL_X, lcd["SCL"])], BUS, 2.4)       # crosses SDA wire, no junction
 dot(SCL_X, lcd["SCL"], BUS)
-line([(PL, left["SDA"]), (SDA_X, left["SDA"])], BUS, 2.4)
+line([(PL, left["SDA"]), (SDA_X, left["SDA"])], BUS, 2.4)    # crosses SCL wire, no junction
 dot(SDA_X, left["SDA"], BUS)
-line([(PL, left["SCL"]), (SCL_X, left["SCL"])], BUS, 2.4)    # crosses SDA wire, no junction
+line([(PL, left["SCL"]), (SCL_X, left["SCL"])], BUS, 2.4)
 dot(SCL_X, left["SCL"], BUS)
-text(SDA_X + 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SDA", 13, "start", "bold", BUS)   # mid of vertical wire
-text(SCL_X - 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SCL", 13, "end", "bold", BUS)
+text(SDA_X - 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SDA", 13, "end", "bold", BUS)   # mid of vertical wire, outside
+text(SCL_X + 8, (PU_BOT + rtc["SCL"]) / 2 + 5, "SCL", 13, "start", "bold", BUS)
 # I2C pull-ups R1 (SDA), R2 (SCL) on top of the vertical bus wires
-for x, name, dx, anc in ((SDA_X, "R1", 14, "start"), (SCL_X, "R2", -14, "end")):   # labels outside
+for x, name, dx, anc in ((SDA_X, "R1", -14, "end"), (SCL_X, "R2", 14, "start")):   # labels outside
     resistor_v(x, PU_BOT, PU_TOP, "")
     m = (PU_TOP + PU_BOT) / 2
     text(x + dx, m - 4, name, 14, anc, "bold")
@@ -351,7 +351,7 @@ text(tx + 12, ty + 30, "SolarTimer – wiring diagram", 19, "start", "bold")
 text(tx + 12, ty + 66, "Sun-driven street light switch", 12)
 text(tx + 12, ty + 86, "Arduino Nano", 12)
 text(tx + 212, ty + 66, "Author: Štěpán Škrob", 12)
-text(tx + 212, ty + 86, "Rev. 3 · 2026-12-25", 12)
+text(tx + 212, ty + 86, "Rev. 4 · 2026-12-29", 12)
 
 a("</g>")
 a("</svg>")

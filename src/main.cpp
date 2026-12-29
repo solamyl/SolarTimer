@@ -21,15 +21,12 @@
 #include <Mini_Button.h>
 
 #include "DateTime.h"
-#include "config.h"
+#include "eeprom.h"
 #include "display.h"
 #include "globals.h"
 
 
 /**** GLOBALS ****/
-
-// version string
-const char * appVersion = "SolarTimer v1.2.1";
 
 // The TinyGPSPlus object
 TinyGPSPlus gps;
@@ -54,33 +51,6 @@ LongPressDetector detectReset(&buttonSelect, 3000);
 // uptime counter (secs)
 unsigned long uptimeSecs = 0;
 
-
-
-// turn off the NMEA sentences TinyGPS++ doesn't use (GSV, GSA, VTG, GLL) -> only RMC + GGA remain,
-// ~70 % less data on the 9600 Bd line (fewer dropped chars, less time in the SoftwareSerial RX interrupt)
-// u-blox NEO-6M: $PUBX,40,<msg>,<rate I2C>,<UART1>,<UART2>,<USB>,<SPI>,0 with rate 0 = off
-// (the same commands as tools/gps_passthrough). Checksum after '*' = XOR of all chars between '$' and '*',
-// in hex; precomputed (Python: functools.reduce(lambda a, c: a ^ ord(c), "PUBX,40,GSV,0,0,0,0,0,0", 0)).
-// Computing it at runtime cost +106..142 B flash (measured 2026-12-26), snprintf ~1.5 KB.
-// temporary setting in the module's RAM only, nothing saved: after a power cycle the module sends all
-// sentences again - and setup() runs again at the same power-up. Ignored by other modules (just more data).
-static void gpsMinimalSentences()
-{
-    static const char cmds[] PROGMEM =
-        "$PUBX,40,GSV,0,0,0,0,0,0*59\r\n"
-        "$PUBX,40,GSA,0,0,0,0,0,0*4E\r\n"
-        "$PUBX,40,VTG,0,0,0,0,0,0*5E\r\n"
-        "$PUBX,40,GLL,0,0,0,0,0,0*5C\r\n";
-
-    while (millis() < 1000) // let the GPS module boot after power-up
-        pollGps();
-    for (const char * p = cmds; char c = pgm_read_byte(p); ++p) {
-        ss.write(c);
-        if (c == '\n')
-            delay(50); // a gap between the commands (as in gps_passthrough)
-    }
-    Serial.println(F("GPS: RMC+GGA only"));
-}
 
 
 /**** MAIN ****/
@@ -120,17 +90,23 @@ void setup()
     // serial port to gps
     ss.begin(9600);
 
+    // persistent statistics: count this start (power-up or restart) - before the RTC check
+    // (rtcBatteryFailed is cleared at a power-up, the check below can only set it)
+    statsStart();
+
     // init rtc
     rtc.set_model(URTCLIB_MODEL_DS3231);
     //rtc.set_12hour_mode(false); //24h mode
     if (!rtc.enableBattery()) {
         Serial.println("RTC: battery error!");
+        rtcBatteryFailed = true;
         //const char * msg[] = {"RTC:", "battery error!", ""};
         //debugPrint(msg);
     }
     // refresh data from RTC HW in RTC class object so flags like rtc.lostPower(), rtc.getEOSCFlag(), etc, can get populated
     rtc.refresh();
     if (rtc.lostPower()) {
+        rtcBatteryFailed = true; // the clock stopped while unpowered -> battery dead or missing
         Serial.print("RTC: power lost");
         Serial.print(" - resetting!");
         Serial.println();
@@ -150,7 +126,6 @@ void setup()
         //const char * msg[] = {"EEPROM:", "invalid content", " - resetting!", ""};
         //debugPrint(msg);
         config = Config_s(); //reseting with defaults
-        config.updateCrc();
         config.saveData();
     }
     config.debugPrint();
@@ -219,7 +194,6 @@ void loop()
     if (!config.isCrcValid()) {
         recalc = true;
         refreshScreen = true;
-        config.updateCrc();
         config.saveData();
         config.debugPrint();
     }
@@ -234,6 +208,7 @@ void loop()
         acc += now - last;
         uptimeSecs += acc / 1000;
         acc %= 1000;
+        statsUpdate(); // total uptime, saved once an hour
 
         // get fresh time from RTC (I2C read only here - once per second, not on every loop() pass:
         // less bus traffic, so a spike from switching the contactor hits a transfer much less likely)

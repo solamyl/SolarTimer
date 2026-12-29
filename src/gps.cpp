@@ -14,11 +14,12 @@
 #include <math.h>
 
 #include <TinyGPSPlus.h>
+#include <SoftwareSerial.h>
 #include <uRTCLib.h>
 #include <SolarCalculator.h>
 
 #include "DateTime.h"
-#include "config.h"
+#include "eeprom.h"
 #include "display.h"
 #include "globals.h"
 
@@ -217,6 +218,33 @@ DateTime localDateTime(const DateTime& dt)
 }
 
 
+// turn off the NMEA sentences TinyGPS++ doesn't use (GSV, GSA, VTG, GLL) -> only RMC + GGA remain,
+// ~70 % less data on the 9600 Bd line (fewer dropped chars, less time in the SoftwareSerial RX interrupt)
+// u-blox NEO-6M: $PUBX,40,<msg>,<rate I2C>,<UART1>,<UART2>,<USB>,<SPI>,0 with rate 0 = off
+// (the same commands as tools/gps_passthrough). Checksum after '*' = XOR of all chars between '$' and '*',
+// in hex; precomputed (Python: functools.reduce(lambda a, c: a ^ ord(c), "PUBX,40,GSV,0,0,0,0,0,0", 0)).
+// Computing it at runtime cost +106..142 B flash (measured 2026-12-26), snprintf ~1.5 KB.
+// temporary setting in the module's RAM only, nothing saved: after a power cycle the module sends all
+// sentences again - and setup() runs again at the same power-up. Ignored by other modules (just more data).
+void gpsMinimalSentences()
+{
+    static const char cmds[] PROGMEM =
+        "$PUBX,40,GSV,0,0,0,0,0,0*59\r\n"
+        "$PUBX,40,GSA,0,0,0,0,0,0*4E\r\n"
+        "$PUBX,40,VTG,0,0,0,0,0,0*5E\r\n"
+        "$PUBX,40,GLL,0,0,0,0,0,0*5C\r\n";
+
+    while (millis() < 1000) // let the GPS module boot after power-up
+        pollGps();
+    for (const char * p = cmds; char c = pgm_read_byte(p); ++p) {
+        ss.write(c);
+        if (c == '\n')
+            delay(50); // a gap between the commands (as in gps_passthrough)
+    }
+    Serial.println(F("GPS: RMC+GGA only"));
+}
+
+
 // GPS sync: time to RTC and position to config
 // returns: 0=OK, -1=err no gps signal, +1=sync not necessary, +2=not good conditions for resync
 int gpsSync(const DateTime& nowUtc)
@@ -259,12 +287,12 @@ int gpsSync(const DateTime& nowUtc)
     int8_t setTime = 0; //0=false, 1=set if necessary, 2=force
     bool setLocation = false;
 
-    // freshness of the GPS data, once per second here - display and testGps() run after it in the same pass
+    // freshness of the GPS data, once per second here - display and gpsTest() run after it in the same pass
     // (each TinyGPS++ age() is inlined: millis() call + 32-bit compare, ~35 B per use)
     gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; // hdop + satellites (committed together from GGA)
     gpsFixFresh = gps.location.age() < GPS_FRESH_MS; // location is committed only from sentences with a fix
 
-    Serial.print("hdopFresh=");
+    /*Serial.print("hdopFresh=");
     Serial.print(gpsHdopFresh);
     Serial.print(", hdop.valid=");
     Serial.print(gps.hdop.isValid());
@@ -278,7 +306,7 @@ int gpsSync(const DateTime& nowUtc)
     Serial.print(gps.location.isValid());
     Serial.print(", sats=");
     Serial.print(gps.satellites.value());
-    Serial.println();
+    Serial.println();*/
 
     // check for gps input validity
     if (gpsHdopFresh) { // valid and fresh only - an old HDOP is not current
@@ -392,7 +420,12 @@ int gpsSync(const DateTime& nowUtc)
             rtc.lostPowerClear(); //for sure
             rtc.refresh();
 
-            datetimeSetTS = nowTS; //set flag
+            // verify the write (a spike on the bus can corrupt it, seen in the stress test): if the read-back time
+            // differs, don't set the flag -> the next second sets it again (the rules above still hold).
+            // Exact match: writing the seconds restarts the DS3231's 1 s countdown, so right after the write it reads
+            // back exactly the written time. (operator== = unixtime() of both, cheaper than comparing the fields.)
+            if (rtcCurrentTime() == gpsNow)
+                datetimeSetTS = nowTS; //set flag
         }
     }
 
@@ -493,7 +526,7 @@ int calculateSwitchTimes(const DateTime& nowUtc, bool force/*=false*/)
 // test if GPS is responding
 // BUG: this test will indicate an error in first 10sec after device boot
 // return: 0=OK, -1=error
-int testGps()
+int gpsTest()
 {
     // hdop value and num of satellites should be working almost always (GGA every second, even without a fix)
     // (satellites are committed together with hdop; gpsHdopFresh is false also when never valid)
@@ -510,9 +543,21 @@ int testGps()
 }
 
 
+// test of the RTC battery backup (see globals.h)
+// return: 0=OK, -1=error
+int rtcBatteryTest()
+{
+    if (rtcBatteryFailed)
+        return -1; // at start-up: the clock had stopped during the power cut, or enableBattery() failed
+    if (rtc.getEOSCFlag())
+        return -1; // battery mode switched off - the clock would stop at the next power cut
+    return 0;
+}
+
+
 // test if realtime clock is responding
 // return: 0=OK, -1=error
-int testRtc()
+int rtcTest()
 {
     if (rtc.refresh() == false)
         return -1; //error refreshing the data from rtc

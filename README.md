@@ -47,11 +47,15 @@ same wiring). Upload the tool, use it with the serial monitor at 115200 Bd, then
 `pio run -d tools/<name> -t upload` and `pio device monitor -d tools/<name>`.
 * [gps_passthrough](tools/gps_passthrough/) — copies the raw NMEA sentences from the GPS to the serial monitor;
   at start temporarily turns off the sentences SolarTimer doesn't use (keys `m` / `d`), shows the data rate in B/s.
-* [eeprom_config](tools/eeprom_config/) — shows the config stored in the EEPROM (position, HDOP, sun altitude,
-  delay, CRC) and changes it for testing: `x` = invalidate (wrong CRC → SolarTimer resets the config to defaults
-  at the next start), `c` = write the correct CRC for the stored values, `d` = write the clean default config,
+* [eeprom_config](tools/eeprom_config/) — shows the config and the persistent statistics stored in the EEPROM
+  (struct member names with the stored values, converted value in parentheses, CRC) and changes them for testing.
+  Config: `r` = read, `x` = invalidate (wrong CRC → SolarTimer resets the config to defaults at the next start),
+  `c` = write the correct CRC for the stored values, `d` = write the clean default config,
   `z` = zero all values (CRC 0 → invalid), `p` = fake position 50° N, 15° E with HDOP 99.99 and a correct CRC, the rest
   stays as stored (round numbers = recognizably set by hand; the first real GPS fix replaces it).
+  Statistics: `s` = read, `i` = invalidate (wrong CRC → SolarTimer starts counting from zero), `f` = write the correct
+  CRC for the stored values, `k` = clear (all counters 0, correct CRC). `h` = list of the keys.
+  The first start of SolarTimer after the tool is counted too (usually as a cold start).
 * [stress_test](tools/stress_test/) — relay/contactor stress test (2026-12-27): switches the relay (contactor
   coil) every 0.1–5 s (keys `1`–`6`, `p` pause) and meanwhile reads I²C all the time (RTC time + BCD/jump check,
   optional write/read-back of the unused RTC alarm 2 registers — off by default, key `w`, a corrupted write can
@@ -104,7 +108,48 @@ Local copies in [docs/](docs/), originals on the web:
   [AM receiver DAEV6180B1COB.pdf](docs/AM%20receiver%20DAEV6180B1COB.pdf)
 
 ## User's manual
-TODO: screens, buttons, settings.
+
+### Buttons and screens
+- The backlight goes off 60 s after the last key press and the display returns to the home screen. With the
+  backlight off, the first press only lights it up.
+- **SEL** = next screen, **+ / −** = change the value on the settings screens (saved to the EEPROM at once).
+- **SEL held 3 s** = reset, see the end of the [next section](#how-the-time-and-position-are-updated).
+- 5 minutes before a switching, line 1 of every screen shows a countdown `ZAPNUTI ZA  123 sec` /
+  `VYPNUTI ZA  123 sec` and the backlight comes on.
+
+Screens in the order of SEL (the code is the internal number in `screenSequence`, `display.cpp`):
+
+| Code | Screen | Lines |
+|---|---|---|
+| 0x10 | home (default) | date and time · `slunce -2.5 stupne` = sun altitude for switching, **+ / −** by 0.1° · `zapad 16:05-07:58` = official sunset – sunrise · `sviceni 16:20-07:43` = lights ON – OFF |
+| 0x11 | home, switch delay (only with `FEATURE_SWITCH_DELAY`) | as 0x10, line 2 `zpozdeni 30 sec`, **+ / −** by 10 s (0–990 s), see [Switch delay](#switch-delay) |
+| 0x20 | GPS | `GPS 98%  7 satelitu` = signal quality and satellites · `gps:` current position · `mem:` stored position · `rtc sync pred 5 min` = last clock setting from GPS |
+| 0x30 | diagnostics – tests | `GPS pozice/cas` · `RTC hodinky` · `EEPROM config` · `RTC baterie` — each `OK` / `FAIL` |
+| 0x31 | diagnostics – since restart | `restart pred` = time since the last start · `I2C timeouty` · `GPS chyby` |
+| 0x32 | diagnostics – totals | `beh celkem` = total running time · `studene starty` · `teple starty` · `resety od zap.` |
+| 0x40 | info | version, build date, contact |
+
+**Diagnostic tests (0x30):**
+- `GPS pozice/cas` — the GPS sends data (fresh GGA, ≥ 100 chars per 10 s, not more failed than passed checksums).
+  FAIL also in the first ~10 s after a start.
+- `RTC hodinky` — the clock answers over I²C and its date is valid.
+- `EEPROM config` — the EEPROM answers and the stored config matches the one in RAM (read only, no wear).
+- `RTC baterie` — FAIL when at the last power-up the clock had stopped during the power cut (battery dead or
+  missing; the time is then unknown until the first GPS fix), or when the battery mode of the clock is off.
+  The result is kept over restarts and evaluated again at the next power-up (e.g. after a battery change).
+  A weak battery is not found while the device runs on mains — only after a power cut.
+
+**Counters (0x31, 0x32):**
+- `I2C timeouty` — stuck I²C transfers since the start (each one ended after 25 ms, the bus was cleared and the
+  display re-initialized); should be 0, more means interference, see [I2C robustness](#3-i2c-robustness).
+- `GPS chyby` — NMEA sentences with a wrong checksum since the start (a few are normal, a fast growing number =
+  a wiring or interference problem).
+- `beh celkem` — total running time over all starts (saved once an hour, a power cut loses max. the last hour).
+- `studene starty` — starts after a power-up (power cut); `teple starty` — starts without a power cut (watchdog,
+  reset procedure, reset button, program upload); all starts = the sum of both. `resety od zap.` — warm starts
+  since the last power-up (a subset of `teple starty`).
+- The totals are in the EEPROM and survive power cuts and the reset procedure; values above 32767 are shown
+  as 32767.
 
 ### How the time and position are updated
 The timer needs two things for the switch times: the **time** (kept by the RTC clock, in UTC) and the
@@ -128,7 +173,7 @@ dashes; `mem:` is the stored position (dashes = none stored yet).
 | HDOP > 80, no fix | 0 % | never |
 
 The RTC (DS3231) itself drifts at most ~1 min per year, so a resync once in a while is enough; setting it doesn't
-wear anything. The GPS screen line `serizeni pred` shows how long ago the clock was last checked against GPS
+wear anything. The GPS screen line `rtc sync pred` shows how long ago the clock was last checked against GPS
 (`--` = not since the restart).
 
 **Position.** Stored into the EEPROM together with its HDOP:
@@ -161,6 +206,8 @@ the core is compiled separately and never sees the project headers.
 |---|---|---|---|
 | `FEATURE_LCD_UTF8` | off | UTF-8 LCD output (see [LCD output without UTF-8](#lcd-output-without-utf-8)) | 1538 B flash, 18 B RAM |
 | `FEATURE_SWITCH_DELAY` | off | switch delay ZPOŽDĚNÍ (see [Switch delay](#switch-delay)) | 520 B flash, 15 B RAM |
+| `FEATURE_LCD_INIT_REIMPLEMENTATION` | on | own fast LCD re-init (~11 ms, no blink) instead of the library `lcd.init()` (`delay(1000)` inside → the program stands ~1.1 s); written for the PCF8574 backpack wiring P0=RS, P1=RW, P2=E, P3=BL, P4–7=data | ~100 B flash |
+| `FEATURE_WATCHDOG` | on | hardware watchdog 8 s, **only env `nano_new`** (Optiboot; the old bootloader loops after a watchdog reset) | ~50 B flash |
 
 ### Build options
 - **`-mcall-prologues`** (2026-12-25: 29502 → 28712 B, **−790 B flash**, RAM unchanged, no code change):
@@ -223,8 +270,8 @@ to hit a transfer), buttons polled almost continuously. A screen change still re
   `lcdFullRedraw()` is false — `true` with the shadow buffer (the checks are optimized away), `refreshScreen` with
   `FEATURE_LCD_UTF8` (no shadow there, every line is sent whole, so lines 2–4 only on a full refresh as before).
   Before, everything after the first line stood still until a key press / config change / re-calc
-  (e.g. "doba behu", "serizeni pred", the stored position). The diagnostic screen now runs `testRtc()` (I²C read)
-  and `testEeprom()` (read only, see [EEPROM](#eeprom-config-storage)) every second.
+  (e.g. "doba behu", "serizeni pred", the stored position). The diagnostic screen now runs `rtcTest()` (I²C read)
+  and `eepromTest()` (read only, see [EEPROM](#eeprom-config-storage)) every second.
 - Tested on the real display 2026-12-26: all screens and switching between them draw correctly, the per-second
   lines run; `display()` 1–4 ms on a normal second (Serial log).
 - Only `lcdLine()` may write to the display, otherwise the shadow wouldn't match (backlight on/off is fine — it
@@ -303,17 +350,28 @@ relay drops anyway, so an immediate switch-on wouldn't prevent the blink. It is 
 - Wrapped in `#ifdef FEATURE_SWITCH_DELAY`: `switch.cpp` (countdown in `checkSwitch()` — `newSwitchState`,
   `switchDelayStartTS`, `millis()`; delay term in `timeToSwitch()`; both branches end in `setSwitch()`),
   `gps.cpp` (`+ TimeSpan(config.switchTimeDelay)` for the displayed local times, 2×),
-  `buttons.cpp` (+/− on screen 0x12), `display.cpp` ("zpozdeni" sub-screen + `0x12` in `screenSequence`).
+  `buttons.cpp` (+/− on screen 0x11), `display.cpp` ("zpozdeni" sub-screen + `0x11` in `screenSequence`).
 - `config.switchTimeDelay` stays in `Config_s` → EEPROM layout unchanged, the config stays valid when switching the
   feature (with the feature off the stored value is kept but ignored).
 
 ### EEPROM (config storage)
 AT24C32 on the DS3231 module: 4 KB, 32 B pages, ~1 million write cycles (Atmel/Microchip; cheap clones may be
 lower; on these chips the endurance typically counts per page — writing one byte rewrites its whole page),
-write cycle up to 10 ms. `Config_s` = 16 B at address 0 (page 0; 18 B before the [integer HDOP](#integer-hdop)), written whole by `saveData()`.
+write cycle up to 10 ms. `Config_s` = 16 B at address 0 (`EEPROM_CONFIG_ADDR`, page 0, page 1 left free for
+growth; 18 B before the [integer HDOP](#integer-hdop)), written whole by `saveData()`. `Stats_s` = 10 B at
+address 64 (`EEPROM_STATS_ADDR`, page 2), see [Persistent statistics](#persistent-statistics--diagnostics).
+- Both derive from the template `EepromData<T, ADDR>` (`eeprom.h`): `crc16` in the first 2 bytes (CRC16-CCITT over
+  the rest), `loadData()` / `saveData()` (updates the CRC) / `isCrcValid()` / `updateCrc()`. The address is a
+  template parameter, not a member (members would be stored in the EEPROM; no virtual functions for the same
+  reason); the methods are one-line wrappers around shared non-template functions `eepromData*()` → the code is
+  in flash once.
+- The stored layout is guarded by `static_assert(sizeof(...))`. The structs are `__attribute__((packed))` with
+  `int16_t` instead of `int`: on AVR nothing changes (no padding there), but the VS Code IntelliSense computes
+  the layout like on x64 (int 4 B, padding) and its static_assert would fail. A layout change = the stored data
+  reset once (invalid CRC); update `tools/eeprom_config` (it includes `eeprom.h`, so it follows automatically).
 - Writes: +/− on the settings screens (each press), GPS position (new best HDOP, and the first good fix after each
   restart), RESET button. A few per day at most → no wear concern (10/day ≈ 270 years).
-- The diagnostic test `testEeprom()` is **read only** since 2026-12-26 (+2 B): it reads the stored config and
+- The diagnostic test `eepromTest()` is **read only** since 2026-12-26 (+2 B): it reads the stored config and
   compares it with the RAM copy → "EEPROM config OK" = the chip answers and the stored config matches.
   A change not saved yet (RAM CRC invalid, e.g. `gpsSync()` stored a position in this `loop()` pass, saved at the
   start of the next one) is checked for readability only. The old test wrote a byte at address 18 — the same page as
@@ -340,14 +398,54 @@ stale values from a dead / disconnected GPS looked current. `location` is commit
 sends HDOP 99.99, time from its own clock). `age()` of a never valid value is `ULONG_MAX`.
 - `gpsSync()` computes two flags once per second (`globals.h`, threshold `GPS_FRESH_MS` = 2000 ms, NMEA every 1 s):
   `gpsHdopFresh` = `gps.hdop.age() < GPS_FRESH_MS` (hdop + satellites, committed together from GGA) and
-  `gpsFixFresh` = `gps.location.age() < GPS_FRESH_MS` (= a fix now). Display and `testGps()` run after it in the same
+  `gpsFixFresh` = `gps.location.age() < GPS_FRESH_MS` (= a fix now). Display and `gpsTest()` run after it in the same
   pass and only read the flags — each TinyGPS++ `age()` is inlined (`millis()` + 32-bit compare, ~35 B per use).
 - `gpsSync()`: HDOP / satellites only when fresh; the RTC is set only with a fresh fix (date/time come from every
   RMC, even without a fix).
-- `testGps()` (diagnostic screen): FAIL when no fresh GGA.
+- `gpsTest()` (diagnostic screen): FAIL when no fresh GGA.
 - GPS screen: `GPS --% -- satelitu` without fresh GGA; `gps:      --,     --` without a fresh fix;
   `mem:` dashes when no position is stored yet (`hdop_x100` = −1). Lat/lon through `printLatLon(buf, valid, lat, lon)`
   (shared by both lines, dashes written straight into the prefilled line — cheaper than `printString`).
+
+### I2C timeout, LCD re-init, watchdog
+2026-12-28 (fix of the [freeze after switching the lights off](#freeze-after-switching-the-lights-off-2026-12)):
+- `src/i2c.cpp`: `i2cInit()` = `Wire.setWireTimeout(I2C_TIMEOUT_US = 25000, true)` before `lcd.init()` (the LCD
+  library calls `Wire.begin()`, which keeps the setting). `i2cCheck()` (called in `pollInputs()` and after every
+  LCD char): on a timeout counts it (`i2cNumTimeouts`, diagnostic screen), clears the bus (`busClear()`: up to 9
+  SCL pulses until the slave releases SDA, then STOP, `Wire.begin()`) and re-inits the LCD.
+- `lcdReinit()` (`display.cpp`): after an I²C timeout and once per 1000 full redraws (~17 h) as a safety net
+  against a garbled display (the HD44780 loses 4-bit sync without any I²C error, see the stress test).
+  `FEATURE_LCD_INIT_REIMPLEMENTATION`: own HD44780 init over the PCF8574 (3× 0x3 + 0x2 nibbles, ~11 ms) instead
+  of the library `lcd.init()` with its unexplained `delay(1000)`.
+- `FEATURE_WATCHDOG` (`main.cpp`): `wdt_enable(WDTO_8S)` at the end of `setup()`, `wdt_reset()` at the start of
+  `loop()`. `earlyInit()` in `.init3` clears MCUSR and disables the WDT (Optiboot does the same; a safety net for a
+  board without a bootloader; doesn't help the old bootloader, which loops at 16 ms before the sketch starts).
+  Tested 2026-12-28. The RESET procedure (SEL 3 s) restarts through the watchdog (15 ms) too.
+
+### Persistent statistics & diagnostics
+2026-12-28/29:
+- `Stats_s` in the EEPROM (`eeprom.h/.cpp`, address 64): `uptimeSecs` (total running time, saved once an hour by
+  `statsUpdate()`), `numPowerOns` (cold starts), `numWarmResets` (warm starts = without a power cut). Not cleared
+  by the RESET procedure. `statsStart()` in `setup()`: 3 read tries; read error → counts in RAM only, never saves
+  (doesn't overwrite the stored ones); invalid CRC → starts from zero.
+- Cold × warm start: `.noinit` RAM (not cleared by the C runtime) with a magic number `RAM_MAGIC` — survives a
+  reset, random after a power cut (a false match 1 : 65536). Also in `.noinit`: `numWarmResetsSincePowerOn` and
+  `rtcBatteryFailed` (cleared at a cold start).
+- `rtcBatteryTest()` (`gps.cpp`): `rtcBatteryFailed` (set in `setup()` when the RTC had lost power — OSF flag — or
+  `enableBattery()` failed; `statsStart()` runs before that check) or the EOSC bit (battery mode off) read by the
+  last `rtc.refresh()`. +98 B flash. A weak battery can't be found while on mains, see
+  [Possible features](#6-possible-features).
+- Diagnostics split into 3 screens (0x30 tests, 0x31 since restart, 0x32 totals), see the
+  [User's manual](#buttons-and-screens). Tests are named `<module>Test()`: `gpsTest()`, `rtcTest()`,
+  `eepromTest()`, `rtcBatteryTest()`.
+- `labelValueLine(F(label), value, kind)` (`display.cpp`): one "label … value" line, the value right-aligned
+  starting 1 char after the label (a 5-digit number needs a label of max. 14 chars). `kind` = `Number`
+  (max. shown 32767), `Delay` (`printDelay`), `Dashes`, `OkFail`, `None` (label only). Used by the diagnostic, GPS
+  ("rtc sync pred") and info screens. `unsigned long value` on purpose: an `int` version + a separate delay
+  function measured +80 B (only ~11 calls, the shared code got duplicated).
+- All display texts in `display.cpp` are `F("…")` (flash only; a plain literal costs flash + RAM): new
+  `printString(buf, const __FlashStringHelper *, …)` overload (copies into a temp buffer and calls `printPadded()`,
+  62 B). The version string is the macro `APP_VERSION` at the top of `globals.h` (printed as `F(APP_VERSION)`).
 
 ### Hardware (done)
 - RC snubber directly on the contactor coil terminals A1–A2: ready-made RC absorber module
@@ -412,7 +510,8 @@ detects (short read, NACK) — SolarTimer does nothing, so it's more fragile tha
 ### Plan (order of work)
 1. Test the current code on a test setup first ([tools/stress_test](tools/stress_test/) with the same contactor as in the switchboard).
 2. [Hardware](#1-hardware) — removes the cause (the RC snubber module is already installed).
-3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, now 83.6 % (2026-12-26), the software fixes need room.
+3. [Memory savings](#2-memory-savings) — flash was 96.5 % full, 83.6 % on 2026-12-26, now 89.7 % (2026-12-29, after the
+   I²C / watchdog / statistics fixes; RAM 76.8 %).
 4. [I2C robustness](#3-i2c-robustness) — a confused bus must never block the program.
 5. [GPS robustness](#4-gps-robustness) — a corrupted NMEA sentence must never end up as the stored position;
    clock resync also with poorer reception; reset the GPS module when no valid sentences arrive.
@@ -472,10 +571,10 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
       debug output of parts that are already debugged.
 - [ ] **Serial strings out of RAM** (est. ~550 B RAM): string literals are copied to RAM on AVR; none of the
       116 literal `Serial.print("...")` uses `F()` → use `Serial.print(F("..."))`.
-- [ ] **Display strings out of RAM** (est. ~250 B RAM): ~255 B of `.data` are LCD texts passed to `printString`
-      (`"slunce"`, `"ZAPNUTI ZA"`, `"dni"`/`"hod"`/`"min"`, `"FAIL"`/`"OK"`, build string, `appVersion`…).
-      All callers pass literals → make `printString` read from flash (`strlen_P`/`pgm_read_byte`)
-      and call it with `PSTR("…")`; `const char appVersion[] PROGMEM`.
+- [x] **Display strings out of RAM** (done 2026-12-28 for `display.cpp`, RAM 1736 → 1572 B incl. the new
+      diagnostic labels): all display texts as `F("…")` + a `printString` overload for flash strings, the version
+      as the macro `APP_VERSION` (see [Persistent statistics & diagnostics](#persistent-statistics--diagnostics)).
+      The other files (Serial texts) — the item above.
 - [ ] **Smaller Serial buffers** (~100 B RAM): `Serial` object = 157 B incl. 2 × 64 B buffers →
       `build_flags = ${env.build_flags} -D SERIAL_TX_BUFFER_SIZE=32 -D SERIAL_RX_BUFFER_SIZE=16`
       (must be in `platformio.ini`, the core doesn't see `globals.h`).
@@ -484,13 +583,14 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 #### 2b. Code de-duplication (code review 2026-12-24; remaining items est. 0.5–0.8 KB flash in total)
 - [ ] **Display line building** (est. 250–400 B): 18× `blankLine` → `printString(label)` → `lcdLine` pattern
       → `lineStart(buf, label_P)` (blank line + label, labels from flash, see 2a); diagnostic screen rows as a table `{label, test function}` + loop;
+      partly done 2026-12-28: `labelValueLine()` for the diagnostic, GPS "rtc sync pred" and info lines (−214 B);
       shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
 - [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
       → `dir = plus.wasPressed() - minus.wasPressed()` + one block with `clampAdd(v, step, lo, hi)`;
       shared `backlightTS = nowTS; refreshScreen = true;`.
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp`), `commitConfig()` (`updateCrc(); saveData();`), `rtcDateValid()` (same check in
-      `rtcCurrentTime()` and `testRtc()`).
+      `rtcCurrentTime()` and `rtcTest()`).
 - [ ] `TZ_offset`/`DST_offset` as `constexpr`, `DateTime::daysInMonth` + `screenSequence` to PROGMEM (~25 B RAM).
 - Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
   `debugPrint(str[])` is never called (LTO drops it) → delete rather than extend.
@@ -499,35 +599,51 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 Done (2026-12-26): the RTC is read once per second, not on every `loop()` pass — `rtc.refresh()` moved from the top
 of `loop()` into the once-per-second block right before `rtcCurrentTime()` (it ran unconditionally → continuous I²C
 traffic, so a spike almost always hit a transfer; now ~1000× less RTC traffic, flash unchanged).
-- [ ] `Wire.setWireTimeout(25000, true)` after I²C init, so a confused bus can't block forever
+Done (2026-12-28, commit `be56f21`): I²C timeout, bus clear and LCD re-init — see
+[I2C timeout, LCD re-init, watchdog](#i2c-timeout-lcd-re-init-watchdog). The original notes below are kept for
+reference; the line numbers are from 2026-12-24.
+- [x] `Wire.setWireTimeout(25000, true)` after I²C init, so a confused bus can't block forever
       (25 ms = the SMBus minimum time-out, [UM10204](docs/UM10204.pdf) §4.2.2).
+      Done as `i2cInit()` before `lcd.init()`. The `rtc.refresh()` results don't need checking (see the last item).
       Where (checked 2026-12-24, libraries need no change — the timeout lives in `Wire`, and the only library
       loops (AT24C read/write) break on bus errors):
       - `main.cpp` `setup()`: right after `lcd.init()` (the LCD lib is the only `Wire.begin()` caller;
         `Wire.begin()` doesn't reset the timeout); `i2cBusClear()` before `lcd.init()`.
       - `rtc.refresh()` returns false on timeout — checked in `gps.cpp:490` (`testRtc()`), NOT checked in
         `main.cpp:86` (`setup()`), `main.cpp:157` (`loop()`), `gps.cpp:365` (`gpsSync()` after `rtc.set`) → add checks.
-      - AT24C reports errors via `getLastError()` (timeout = 5), already checked in `config.cpp`.
+      - AT24C reports errors via `getLastError()` (timeout = 5), already checked in `eeprom.cpp`.
       - LCD lib drops `endTransmission()` results → detect only via `Wire.getWireTimeoutFlag()` in `loop()`.
       - New `src/i2c.cpp` (+ declaration in `globals.h`) for `i2cBusClear()`. Est. 150–250 B flash.
-- [ ] Own function `i2cBusClear()` (not part of AVR Wire; procedure per [UM10204](docs/UM10204.pdf) §3.1.16 Bus clear):
+- [x] Own function `i2cBusClear()` (not part of AVR Wire; procedure per [UM10204](docs/UM10204.pdf) §3.1.16 Bus clear):
+      Done as `busClear()` in `i2c.cpp`, called after a timeout (not at startup).
       `Wire.end()`, then up to 9 clocks on SCL (A5)
       until the slave releases SDA (A4), then STOP, then `Wire.begin()` + timeout again.
       Lines are only pulled LOW or released (INPUT_PULLUP), never driven HIGH.
       Call it at startup (DS3231 is battery-backed and may keep holding SDA through an Arduino reset)
       and after a timeout.
-- [ ] **Periodic LCD re-init** (confirmed by the [stress test](#stress-test-results) 2026-12-27: the display
+- [x] **Periodic LCD re-init** (done: after an I²C timeout + once per ~17 h, not per screen change;
+      confirmed by the [stress test](#stress-test-results) 2026-12-27: the display
       gets garbled without any I²C error, `lcd.init()` fixes it): `lcd.init()` + `lcd.backlight()` state + shadow
       buffer cleared (full redraw) e.g. once per minute and on every screen change (button press). `lcd.init()` takes
       ~50–100 ms (HD44780 init delays) → poll the GPS around it. Est. 20–40 B flash.
-- [ ] **Verify RTC writes:** after `rtc.set()` in `gpsSync()` read the RTC back and compare with the GPS time
+- [x] **Verify RTC writes:** after `rtc.set()` in `gpsSync()` read the RTC back and compare with the GPS time
       (± 1 s), repeat the write if it differs. Seen in the stress test 2026-12-28 (line held on GND for 1 s): a
       corrupted write landed in the time registers and zeroed the date. An invalid date SolarTimer detects
       (`rtcCurrentTime()` → year 2000 → resync at the next fix), but a valid-looking wrong time would be used for
       switching until the next resync (1 h – 7 days).
-- [ ] After a timeout (`Wire.getWireTimeoutFlag()`): bus clear, re-init LCD (4-bit nibble sync may be lost),
+      Done 2026-12-29 (+56 B): after `rtc.set()` + `rtc.refresh()` the flag "RTC set" (`datetimeSetTS`) is set only
+      if `rtcCurrentTime() == gpsNow` — otherwise the next second writes again (as long as the resync rules still
+      apply). Exact match on purpose: writing the seconds restarts the DS3231's 1 s countdown. Measured variants:
+      `DateTime` difference + `abs()` + Serial message +258 B, all fields compared one by one +66–102 B,
+      day + hour + minute only +30 B; `operator==` (`unixtime()` of both) is cheaper than comparing the fields.
+- [x] After a timeout (`Wire.getWireTimeoutFlag()`): bus clear, re-init LCD (4-bit nibble sync may be lost),
       `Wire.clearWireTimeoutFlag()`, ignore the RTC values of that cycle — don't call `checkSwitch()`
       with time from a failed RTC read.
+      Done: bus clear, LCD re-init, clearing the flag (`i2cCheck()`). The RTC values of a failed read are not used
+      by the library itself: `rtc.refresh()` (uRTCLib) returns `false` on a short read (< 19 bytes, also after a
+      timeout) before it overwrites the stored values → `rtcCurrentTime()` gives the time of the last good read
+      (1 s old, the switching at most 1 s later); an invalid date → year 2000 → no switching. Not detectable by any
+      check: all 19 bytes received but with flipped bits (no I²C error).
 
 ### 4. GPS robustness
 Observed 2026-12-25 in operation: the GPS screen showed `akt: 0.1922, -38.266` (the line is labelled `gps:` since 2026-12-26) instead of ~50.00, 14.58.
@@ -578,8 +694,9 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
         10 s, counted in `gps.cpp`) — and `display()` should no longer stretch to ~300 ms (less SoftwareSerial interrupt time);
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight).
 - Done (2026-12-26): [fresh GPS data only](#gps-data-freshness) — dashes on the GPS screen without a fresh fix.
-- [ ] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
+- [x] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
       on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
+      Done 2026-12-28 as `GPS chyby` (screen 0x31) = `gps.failedChecksum()` since the start (total, not per 10 s).
 
 #### 4a. Clock resync from GPS
 Observed in the past: the display showed "serizeni pred 40 dni" (last RTC resync 40 days ago), although the RTC
@@ -642,9 +759,12 @@ an Arduino pin with a P-MOSFET).
 - [ ] Add reset keys to `tools/gps_passthrough` (hot / cold start) to see how fast the module gets a fix again.
 
 ### 5. Watchdog & diagnostics
-- [ ] Watchdog during run: `wdt_enable(WDTO_8S)` in `setup()`, `wdt_reset()` in `loop()`
-      (nano_new = Optiboot handles WDT reset fine).
-- [ ] Record the reset cause: Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
+- [x] Watchdog during run: `wdt_enable(WDTO_8S)` in `setup()`, `wdt_reset()` in `loop()`
+      (nano_new = Optiboot handles WDT reset fine). Done 2026-12-28 as `FEATURE_WATCHDOG`, tested.
+- [x] Persistent statistics + diagnostic screens (2026-12-28/29): total uptime, cold / warm starts,
+      I²C timeouts, GPS checksum errors, RTC battery test — see
+      [Persistent statistics & diagnostics](#persistent-statistics--diagnostics).
+- [ ] Record the reset cause (partly: warm starts are counted, but not why — watchdog / button / upload): Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
       so the sketch can't see WDRF. Use WDT "interrupt + reset" mode: in the WDT ISR write to internal EEPROM
       (the ATmega328P's own 1 KB EEPROM via `<avr/eeprom.h>` — independent of I²C; currently unused,
       config lives in the external AT24C32 at 0x57; use `eeprom_update_*`, only on reset, never in `loop()`)
@@ -678,6 +798,31 @@ an Arduino pin with a P-MOSFET).
       labels, positions as constants or `#if LCD_COLS == 16` branches; the "ZAPNUTI ZA" line; a compile-time
       switch (e.g. `FEATURE_LCD_16X2`) setting the constants and the layouts. RAM: the shadow buffer shrinks to 32 B.
       Row addresses are handled by the LCD library (`setCursor`).
+- [ ] **RTC battery voltage measurement** (find a weak battery during normal operation). The device runs on mains
+      practically all the time, and while VCC is on, the DS3231 runs from VCC and knows nothing about the battery
+      (no voltage register; OSF is set only when the clock really stops). The current diagnostic test
+      "RTC baterie" (`rtcBatteryTest()`, 2026-12-28) therefore finds a dead battery only after a power cut
+      (OSF at the next power-up; the result survives restarts in `.noinit` RAM), plus the battery mode switched
+      off (EOSC bit) at any time.
+      - HW: battery + (on the RTC module) → 1 MΩ → a free analog pin (A0–A3), 100 nF from the pin to GND.
+        The resistor is needed: without it the battery would feed the unpowered Arduino through the pin's
+        protection diodes and drain quickly; with 1 MΩ the leak is ~3 µA (about the DS3231's own battery current).
+        The capacitor gives the ADC a low-impedance source despite the 1 MΩ.
+      - **Drawback: the RTC module sits in a connector** and the battery is not on its header (ZS-042: 32K, SQW,
+        SCL, SDA, VCC, GND) → a wire from the battery holder straight to the Arduino, and the module can no longer
+        be simply pulled out and swapped. Routing it through the unused 32K/SQW header pin would need cutting
+        that pin's trace to the DS3231 and removing its pull-up on the module (and the same on any spare module)
+        → probably not worth it: a DS3231 battery lasts years and a dead one shows after the first power cut
+        (test above; without the display: no time after power-up until the GPS gets a fix).
+      - Check the module first: the common ZS-042 "charges" the battery from VCC (resistor + diode) — harmful for
+        a CR2032, and the pin would measure the charger instead of the battery → cut that path (remove the diode
+        or the resistor next to the battery holder).
+      - SW: `analogRead()` against the 5 V reference (or the internal 1.1 V with a divider), show e.g.
+        "RTC baterie 2.95V" on the diagnostic screen, FAIL below ~2.5 V (a new CR2032 has ~3.0–3.2 V).
+        Also update the wiring diagram (SVG).
+      - Alternative (not recommended): power the DS3231 from a GPIO and cut VCC for a few seconds now and then
+        = a real test of running on the battery; but the module's LED and pull-ups load the pin, and a nearly
+        dead battery still lasts a few seconds.
 - [ ] Front panel label: remove the ZPOŽDĚNÍ line — the switch delay is off by default since 2026-12-25
       (keep a variant with it for builds with `FEATURE_SWITCH_DELAY`).
 - [ ] Front panel label: the drawing measures the angle to the sun's centre, but the setting is relative

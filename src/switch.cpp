@@ -13,7 +13,7 @@
 #include <Arduino.h>
 
 #include "DateTime.h"
-#include "config.h"
+#include "eeprom.h"
 #include "globals.h"
 
 

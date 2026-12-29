@@ -15,6 +15,12 @@
 #define __SOLARTIMER_GLOBALS_H__
 
 
+// ======== version ========
+// shown on the version screen (display.cpp); a "literal" macro, so it can be printed as F(APP_VERSION) -
+// in flash only, no RAM (each F() use is its own copy in flash - it is used once)
+#define APP_VERSION "SolarTimer v1.2.1"
+
+
 // ======== compile-time features ========
 // Comment out / uncomment to leave a feature out of the build or put it in.
 // Keep them here (one place). Possible but unused: platformio.ini build_flags = ${env.build_flags} -D FEATURE_...
@@ -70,18 +76,18 @@
 #include <at24c32.h>
 #include <LCDI2C_Generic.h>
 #include <Mini_Button.h>
+#include <SoftwareSerial.h>
 
 #include "DateTime.h"
 //#include "display.h"
-//#include "config.h"
+//#include "eeprom.h"
 
 
 // *** main.cpp ***
-// version info string
-extern const char * appVersion;
-
 // The TinyGPSPlus object
 extern TinyGPSPlus gps;
+// serial port to the GPS module
+extern SoftwareSerial ss;
 // GPS data are "fresh" if received within this time [ms] (NMEA sentences every 1 s, one lost one is tolerated).
 // TinyGPS++ isValid() never clears (once valid, valid forever) -> check age(); age() of a never valid value is
 // ULONG_MAX, so "age() < GPS_FRESH_MS" alone covers isValid() too.
@@ -178,6 +184,8 @@ DateTime rtcCurrentTime();
 // output: time adjusted to TZ and DST
 DateTime localDateTime(const DateTime& dt);
 
+// GPS: turn off the NMEA sentences not used (only RMC + GGA) - in setup(), waits until 1 s after power-up
+void gpsMinimalSentences();
 // GPS sync: time to RTC and position to config
 // returns: 0=OK, -1=err no gps signal, +1=sync not necessary, +2=not good conditions for resync
 int gpsSync(const DateTime& nowUtc);
@@ -187,10 +195,14 @@ int gpsSync(const DateTime& nowUtc);
 int calculateSwitchTimes(const DateTime& nowUtc, bool force=false);
 // test if GPS is responding
 // return: 0=OK, -1=error
-int testGps();
+int gpsTest();
 // test if realtime clock is responding
 // return: 0=OK, -1=error
-int testRtc();
+int rtcTest();
+// test of the RTC battery backup: rtcBatteryFailed (from the last power-up) or the battery mode switched off (EOSC bit,
+// read by the last rtc.refresh() - call after rtcTest()); a weak battery is found only after a power cut + restart
+// return: 0=OK, -1=error
+int rtcBatteryTest();
 
 
 // *** print.cpp ***
@@ -222,6 +234,8 @@ int printFloat(char * buf, float value, int8_t precision=1, bool forceSign=false
 // copy string into char buf
 // returns: length of the output string stored in buf
 int printString(char * buf, const char * value, int8_t reserve=0, bool terminate=true);
+// the same for a string in flash: printString(buf, F("text"), ...) - saves RAM (a plain "text" is copied to RAM)
+int printString(char * buf, const __FlashStringHelper * value, int8_t reserve=0, bool terminate=true);
 
 // print delay (secs) in form from secs to days
 // returns: length of the output string stored in buf

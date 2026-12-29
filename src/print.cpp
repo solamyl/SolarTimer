@@ -81,9 +81,9 @@ int printFloat(char * buf, float value, int8_t precision/*=1*/, bool forceSign/*
     // NaN is more imprortant than +/-Inf here - SolarCalculator may return NaN under certain conditions
     // i.e. "no sunrise today" in polar regions, but it is already handled in code before calling this function
     /*if (isnan(value))
-        return printString(buf, "NaN", reserve, terminate);*/
+        return printString(buf, F("NaN"), reserve, terminate);*/
     /*if (isinf(value))
-        return printString(buf, value < 0 ? "-Inf" : "+Inf", reserve, terminate);*/
+        return printString(buf, value < 0 ? F("-Inf") : F("+Inf"), reserve, terminate);*/
 
     bool neg = value < 0;
     if (neg)
@@ -115,6 +115,21 @@ int printString(char * buf, const char * value, int8_t reserve/*=0*/, bool termi
 }
 
 
+// copy string from flash (F("...")) into char buf - the same as printString() above
+// (copied from flash into tmp first, then the common printPadded(); tmp on the stack only during the call,
+// like printFixed(); a longer string is cut to LCD_BUF_SIZE - 1 chars)
+// returns: length of the output string stored in buf
+int printString(char * buf, const __FlashStringHelper * value, int8_t reserve/*=0*/, bool terminate/*=true*/)
+{
+    PGM_P p = reinterpret_cast<PGM_P>(value);
+    char tmp[LCD_BUF_SIZE];
+    int len = 0;
+    while (len < LCD_BUF_SIZE - 1 && (tmp[len] = pgm_read_byte(p + len)) != '\0')
+        ++len;
+    return printPadded(buf, tmp, len, reserve, terminate);
+}
+
+
 #if 0
 // print delay (millis) in form from msec to days
 // returns: length of the output string stored in buf
@@ -130,23 +145,23 @@ int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool termi
     int i = 0;
     if (d > 0) {
         i = printInt(tmp, d, false, 0, false);
-        i += printString(tmp + i, "dni", 4, false);
+        i += printString(tmp + i, F("dni"), 4, false);
     }
     else if (h > 0) {
         i = printInt(tmp, h, false, 0, false);
-        i += printString(tmp + i, "hod", 4, false);
+        i += printString(tmp + i, F("hod"), 4, false);
     }
     else if (m > 0) {
         i = printInt(tmp, m, false, 0, false);
-        i += printString(tmp + i, "min", 4, false);
+        i += printString(tmp + i, F("min"), 4, false);
     }
     else if (s > 0) {
         i = printInt(tmp, s, false, 0, false);
-        i += printString(tmp + i, "sec", 4, false);
+        i += printString(tmp + i, F("sec"), 4, false);
     }
     else {
         i = printInt(tmp, ms, false, 0, false);
-        i += printString(tmp + i, "msec", 4, false);
+        i += printString(tmp + i, F("msec"), 4, false);
     }
 
     int r = reserve - i;

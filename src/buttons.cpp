@@ -13,7 +13,7 @@
 #include <Arduino.h>
 #include <avr/wdt.h>
 
-#include "config.h"
+#include "eeprom.h"
 #include "display.h"
 #include "globals.h"
 
@@ -40,7 +40,6 @@ void handleButtons()
         rtc.lostPowerClear();
 
         config = Config_s(); //reset config with defaults
-        config.updateCrc();
         config.saveData();
 
         //Serial.println("!! Configuration and RTC was set to defaults !!");
@@ -86,13 +85,13 @@ void handleButtons()
         if (!backlightOn) {
             // just light up the display
         }
-        else if (scr == 0x11) {
+        else if (scr == 0x10) {
             config.switchSunAltitude_x10 += 1;
             if (config.switchSunAltitude_x10 > 900)
                 config.switchSunAltitude_x10 = 900;
         }
 #ifdef FEATURE_SWITCH_DELAY
-        else if (scr == 0x12) {
+        else if (scr == 0x11) {
             config.switchTimeDelay += 10;
             if (config.switchTimeDelay > 990)
                 config.switchTimeDelay = 990;
@@ -109,13 +108,13 @@ void handleButtons()
         if (!backlightOn) {
             // just light up the display
         }
-        else if (scr == 0x11) {
+        else if (scr == 0x10) {
             config.switchSunAltitude_x10 -= 1;
             if (config.switchSunAltitude_x10 < -900)
                 config.switchSunAltitude_x10 = -900;
         }
 #ifdef FEATURE_SWITCH_DELAY
-        else if (scr == 0x12) {
+        else if (scr == 0x11) {
             config.switchTimeDelay -= 10;
             if (config.switchTimeDelay < 0)
                 config.switchTimeDelay = 0;

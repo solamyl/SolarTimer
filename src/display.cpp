@@ -16,7 +16,7 @@
 #include <LCDI2C_Generic.h>
 
 #include "DateTime.h"
-#include "config.h"
+#include "eeprom.h"
 #include "globals.h"
 #include "display.h"
 
@@ -32,15 +32,16 @@ bool refreshScreen = true;
 // selector for currently displayed screen (0=default "home" screen)
 uint8_t screenSelector = 0;
 // (HEXADECIMAL) upper digit is the screen, lower digit is subscreen/certain value on the screen
-// 1x = (default) date/time, sun altitude, switch dedlay, switch times
+// lower digit counts from 0 (x0 = the first/only subscreen)
+// 1x = (default) date/time, switch times: 10 = sun altitude, 11 = switch delay
 // 2x = gps info
-// 3x = diagnostics
+// 3x = diagnostics: 30 = tests, 31 = since restart, 32 = totals (persistent statistics)
 // 4x = version info
-uint8_t screenSequence[] = {0x11,
+uint8_t screenSequence[] = {0x10,
 #ifdef FEATURE_SWITCH_DELAY
-    0x12,
+    0x11,
 #endif
-    0x20, 0x30, 0x40};
+    0x20, 0x30, 0x31, 0x32, 0x40};
 
 
 
@@ -248,6 +249,46 @@ static void lcdLine(const char * buf)
 #endif
 
 
+// kind of the value in labelValueLine()
+enum class LineValue : uint8_t
+{
+    Number, // integer by printInt() (max. shown 32767)
+    Delay,  // time span in secs by printDelay() ("59 min", "5 hod", "123 dni", ...)
+    Dashes, // "--" = value unknown (the value is ignored)
+    OkFail, // test result: 0 = "OK", otherwise "FAIL"
+    None,   // no value - just the label (a text line, the value is ignored)
+};
+
+
+// one display line: label on the left, value right-aligned to the line end
+// (the value field starts 1 char after the label - no overlap even with a long label)
+// label in flash (F("...")): a plain "..." string is copied to RAM at the start, and RAM is short
+static void labelValueLine(const __FlashStringHelper * label, unsigned long value, LineValue kind=LineValue::Number)
+{
+    char buf[LCD_BUF_SIZE];
+    blankLine(buf);
+    uint8_t col = printString(buf, label, 0, false) + 1;
+    int8_t reserve = LCD_COLS - col;
+
+    switch (kind) {
+    case LineValue::Delay:
+        printDelay(buf + col, value, reserve, false);
+        break;
+    case LineValue::Dashes:
+        printString(buf + col, F("--"), reserve, false);
+        break;
+    case LineValue::OkFail:
+        printString(buf + col, value ? F("FAIL") : F("OK"), reserve, false);
+        break;
+    case LineValue::None:
+        break;
+    default:
+        printInt(buf + col, value > 32767ul ? 32767 : static_cast<int>(value), false, reserve, false);
+    }
+    lcdLine(buf);
+}
+
+
 // cycle between screens or values
 void nextScreen()
 {
@@ -288,10 +329,10 @@ bool switchExpectedSoon(const DateTime& nowUtc)
         char buf[LCD_BUF_SIZE];
         blankLine(buf);
 
-        printString(buf, isComming == 1 ? "ZAPNUTI ZA" : "VYPNUTI ZA", 0, false);
+        printString(buf, isComming == 1 ? F("ZAPNUTI ZA") : F("VYPNUTI ZA"), 0, false);
         //printString(buf + 3, "PNUTI ZA", 0, false);
         printInt(buf + 12, diff, false, 4, false);
-        printString(buf + 17, "sec", 0, false);
+        printString(buf + 17, F("sec"), 0, false);
 
         lcdLine(buf);
 
@@ -303,8 +344,8 @@ bool switchExpectedSoon(const DateTime& nowUtc)
 
 
 // draw screen on lcd display:
-// 1 = screen1: date/time, sun altitude, switch times
-void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
+// 1 = home screen (default): date/time, subScreen 0 = sun altitude, 1 = switch delay; sunset-sunrise, switch times
+void homeScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
     //lcd.setCursor(0, 0);
@@ -330,18 +371,18 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 2 - vyska slunce / zpoždění spínače
     blankLine(buf);
 
-    if (subScreen == 1) {
-        printString(buf, "slunce", 0, false);
+    if (subScreen == 0) {
+        printString(buf, F("slunce"), 0, false);
         printFixed(buf + 7, config.switchSunAltitude_x10, 1, true, 6, false); // x10 integer, no float
-        printString(buf + 14, "stupne", 0, false);
+        printString(buf + 14, F("stupne"), 0, false);
         //printFloat(buf + 9, config.switchSunAltitude_x10 / 10.0, 1, true, 7, false);
         //printString(buf + 17, "st.", 0, false);
     }
 #ifdef FEATURE_SWITCH_DELAY
-    else if (subScreen == 2) {
-        printString(buf, "zpozdeni", 0, false);
+    else if (subScreen == 1) {
+        printString(buf, F("zpozdeni"), 0, false);
         printInt(buf + 9, config.switchTimeDelay, false, 7, false);
-        printString(buf + 17, "sec", 0, false);
+        printString(buf + 17, F("sec"), 0, false);
     }
 #endif
     lcdLine(buf);
@@ -349,7 +390,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 3 - zapad
     blankLine(buf);
 
-    printString(buf, "zapad", 0, false);
+    printString(buf, F("zapad"), 0, false);
     printTime(buf + 9, sunsetTimeLocal, 2, false);
     buf[14] = '-';
     printTime(buf + 15, sunriseTimeLocal, 2, false);
@@ -359,7 +400,7 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 4 - sviceni
     blankLine(buf);
     
-    printString(buf, "sviceni", 0, false);
+    printString(buf, F("sviceni"), 0, false);
     printTime(buf + 9, switchOnTimeLocal, 2, false);
     buf[14] = '-';
     printTime(buf + 15, switchOffTimeLocal, 2, false);
@@ -369,8 +410,8 @@ void switchTimeScreen(const DateTime& nowUtc, uint8_t subScreen)
 
 
 // draw screen on lcd display:
-// 2 = screen2: gps info, switch delay
-void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
+// 2 = gps screen: signal quality, current and stored position, time since the last RTC setting
+void gpsScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
     lcdHome();
@@ -381,7 +422,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
         // switch is not comming, normal msg
         blankLine(buf);
 
-        printString(buf, "GPS", 0, false);
+        printString(buf, F("GPS"), 0, false);
 
         // fresh data only (GPS_FRESH_MS), otherwise dashes - old values would look like a working GPS
         // (hdop and satellites are committed together from GGA -> one flag for both, see gpsSync())
@@ -403,7 +444,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
 
             buf[9] = buf[10] = '-';
         }
-        printString(buf + 12, "satelitu", 0, false);
+        printString(buf + 12, F("satelitu"), 0, false);
 
         lcdLine(buf);
     }
@@ -411,7 +452,7 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 2 - current position
     blankLine(buf);
 
-    printString(buf, "gps:", 0, false);
+    printString(buf, F("gps:"), 0, false);
     // fresh location = fix now, otherwise dashes
     printLatLon(buf + 5, gpsFixFresh, gps.location.lat(), gps.location.lng());
     
@@ -424,97 +465,89 @@ void gpsInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
     // ========= LINE 3 - stored position
     blankLine(buf);
 
-    printString(buf, "mem:", 0, false);
+    printString(buf, F("mem:"), 0, false);
     // no position stored yet (hdop_x100 = -1): dashes
     printLatLon(buf + 5, config.hdop_x100 >= 0, config.latitude, config.longitude);
     
     lcdLine(buf);
 
     // ========= LINE 4 - rtc sync
-    blankLine(buf);
-
-    printString(buf, "serizeni pred", 0, false);
-    if (datetimeSetTS > 0)
-        printDelay(buf + 14, (millis() - datetimeSetTS) / 1000ul, 6, false);
-    else
-        printString(buf + 18, "--", 0, false);
-    
-    lcdLine(buf);
+    // time since the last RTC setting, "--" = not set since restart
+    labelValueLine(F("rtc sync pred"), (millis() - datetimeSetTS) / 1000ul,
+            datetimeSetTS > 0 ? LineValue::Delay : LineValue::Dashes);
 }
 
 
 // draw screen on lcd display:
-// 3 = screen3: diagnostics
+// 3 = screen3: diagnostics, subScreen 0 = tests, 1 = since restart, 2 = totals (persistent statistics)
+// line 1 is replaced by the countdown before a switch (switchExpectedSoon), as on the other screens
 void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
     lcdHome();
 
-    char buf[LCD_BUF_SIZE];
-    if (!switchExpectedSoon(nowUtc)) {
-        // switch is not comming, normal msg
-        blankLine(buf);
-        printString(buf, "GPS pozice/cas", 0, false);
-        printString(buf + 16, testGps() ? "FAIL" : "OK", 4, false);
+    bool countdown = switchExpectedSoon(nowUtc);
+    char buf[LCD_BUF_SIZE]; // for the empty lines
+
+    if (subScreen == 0) {
+        if (!countdown)
+            labelValueLine(F("GPS pozice/cas"), gpsTest(), LineValue::OkFail);
+        // když není potřeba refreshovat vše, ukonči
+        if (!lcdFullRedraw())
+            return;
+        labelValueLine(F("RTC hodinky"), rtcTest(), LineValue::OkFail);
+        labelValueLine(F("EEPROM config"), eepromTest(), LineValue::OkFail);
+        labelValueLine(F("RTC baterie"), rtcBatteryTest(), LineValue::OkFail); // after rtcTest() (rtc.refresh)
+    }
+    else if (subScreen == 1) {
+        if (!countdown)
+            labelValueLine(F("restart pred"), uptimeSecs, LineValue::Delay);
+        if (!lcdFullRedraw())
+            return;
+        labelValueLine(F("I2C timeouty"), i2cNumTimeouts);
+        labelValueLine(F("GPS chyby"), gps.failedChecksum()); // NMEA sentences with a wrong checksum
+        blankLine(buf); // empty line (placeholder for a future item)
         lcdLine(buf);
     }
-    // když není potřeba refreshovat vše, ukonči
-    if (!lcdFullRedraw())
-        return;
-
-    blankLine(buf);
-    printString(buf, "RTC hodinky", 0, false);
-    printString(buf + 16, testRtc() ? "FAIL" : "OK", 4, false);
-    lcdLine(buf);
-
-    blankLine(buf);
-    printString(buf, "EEPROM config", 0, false);
-    printString(buf + 16, testEeprom() ? "FAIL" : "OK", 4, false);
-    lcdLine(buf);
-
-    blankLine(buf);
-    printString(buf, "doba behu", 0, false);
-    printDelay(buf + 12, uptimeSecs, 8, false);
-    lcdLine(buf);
+    else {
+        if (!countdown)
+            labelValueLine(F("beh celkem"), stats.uptimeSecs, LineValue::Delay);
+        if (!lcdFullRedraw())
+            return;
+        labelValueLine(F("studene starty"), stats.numPowerOns); // cold starts (power-ups)
+        labelValueLine(F("teple starty"), stats.numWarmResets); // warm starts (no power cut)
+        labelValueLine(F("resety od zap."), numWarmResetsSincePowerOn); // warm starts since the last power-up
+    }
 }
 
 
 // draw screen on lcd display:
-// 4 = screen4: version info
-void versionInfoScreen(const DateTime& nowUtc, uint8_t subScreen)
+// 4 = info screen: version, build date, contacts
+void infoScreen(const DateTime& nowUtc, uint8_t subScreen)
 {
     // začátek obrazovky
     lcdHome();
 
-    char buf[LCD_BUF_SIZE];
     if (!switchExpectedSoon(nowUtc)) {
         // switch is not comming, normal msg
-        blankLine(buf);
-        printString(buf, appVersion, 0, false);
-        lcdLine(buf);
+        labelValueLine(F(APP_VERSION), 0, LineValue::None); // APP_VERSION see globals.h
     }
     // když není potřeba refreshovat vše, ukonči
     if (!lcdFullRedraw())
         return;
 
 #if 1
-    blankLine(buf);
-    printString(buf, "build: " __DATE__, 0, false);
-    lcdLine(buf);
+    labelValueLine(F("build: " __DATE__), 0, LineValue::None);
 #else
+    char buf[LCD_BUF_SIZE];
     blankLine(buf);
-    printString(buf, "build", 0, false);
-    printString(buf + 9, __DATE__, 11, false);
+    printString(buf, F("build"), 0, false);
+    printString(buf + 9, F(__DATE__), 11, false);
     lcdLine(buf);
 #endif
 
-    blankLine(buf);
-    printString(buf, "solamyl@seznam.cz", 0, false);
-    lcdLine(buf);
-
-    blankLine(buf);
-    printString(buf, "github.com/solamyl/", 0, false);
-    lcdLine(buf);
+    labelValueLine(F("solamyl@seznam.cz"), 0, LineValue::None);
+    labelValueLine(F("github.com/solamyl/"), 0, LineValue::None);
 }
 
 
@@ -550,13 +583,13 @@ void display(const DateTime& nowUtc)
     uint8_t sub = (getActiveScreen() & 0x0f);
 
     if (scr == 1) 
-        switchTimeScreen(nowUtc, sub);
+        homeScreen(nowUtc, sub);
     else if (scr == 2)
-        gpsInfoScreen(nowUtc, sub);
+        gpsScreen(nowUtc, sub);
     else if (scr == 3)
         diagnosticScreen(nowUtc, sub);
     else
-        versionInfoScreen(nowUtc, sub);
+        infoScreen(nowUtc, sub);
 
     // clear flag
     refreshScreen = false;
