@@ -95,7 +95,8 @@
 
     public:
 
-        DateTime ()
+        // noinline: -48 B (used in ~10 places); not worth for the other constructors (measured)
+        __attribute__((noinline)) DateTime ()
         : yOff(0) , m(1) , d(1) , hh(0), mm(0), ss(0)
         {}
 

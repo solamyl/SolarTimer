@@ -91,12 +91,12 @@ void setup()
 {
     Serial.begin(115200);
     ss.begin(9600);
-    Serial.println("");
+    Serial.println();
     Serial.println(F("=== GPS passthrough ==="));
     Serial.println(F("keys:"));
     Serial.println(F("'m' = minimal (RMC+GGA)"));
     Serial.println(F("'d' = default (all sentences on)"));
-    Serial.println("");
+    Serial.println();
 
 #if GPS_MINIMAL_AT_START
     delay(1000); // let the GPS module boot after power-up
@@ -126,11 +126,11 @@ void loop()
     // data rate every 10 s
     unsigned long now = millis();
     if (now - statsTS >= 10000) {
-        Serial.println("");
+        Serial.println();
         Serial.print(F("# "));
         Serial.print(bytesCount / 10);
         Serial.println(F(" B/s"));
-        Serial.println("");
+        Serial.println();
         bytesCount = 0;
         statsTS = now;
     }

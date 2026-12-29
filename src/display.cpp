@@ -30,18 +30,22 @@ bool backlightOn = false;
 bool refreshScreen = true;
 
 // selector for currently displayed screen (0=default "home" screen)
-uint8_t screenSelector = 0;
+static uint8_t screenSelector = 0;
 // (HEXADECIMAL) upper digit is the screen, lower digit is subscreen/certain value on the screen
 // lower digit counts from 0 (x0 = the first/only subscreen)
 // 1x = (default) date/time, switch times: 10 = sun altitude, 11 = switch delay
 // 2x = gps info
 // 3x = diagnostics: 30 = tests, 31 = since restart, 32 = totals (persistent statistics)
 // 4x = version info
-uint8_t screenSequence[] = {0x10,
+static uint8_t screenSequence[] = {0x10,
 #ifdef FEATURE_SWITCH_DELAY
     0x11,
 #endif
     0x20, 0x30, 0x31, 0x32, 0x40};
+
+// local function prototype
+// clears the shadow buffer for the LCD (used with FEATURE_LCD_UTF8)
+static void lcdClearShadow();
 
 
 
@@ -69,9 +73,6 @@ static void printLatLon(char * buf, bool valid, float lat, float lon)
         buf[13] = buf[14] = '-';
     }
 }
-
-
-static void lcdClearShadow(); // below, per FEATURE_LCD_UTF8
 
 
 #ifdef FEATURE_LCD_INIT_REIMPLEMENTATION
@@ -154,7 +155,7 @@ static void lcdLine(const char * buf)
     lcd.println(buf); // UTF-8 decoding + line handling by the library (max. LCD_COLS chars, see lcdHome)
 
     // call often
-    pollGps(); // a line takes ~75 ms (more than the GPS buffer lasts), but the library can't be split per char
+    gpsPoll(); // a line takes ~75 ms (more than the GPS buffer lasts), but the library can't be split per char
     i2cCheck();
 }
 
@@ -174,6 +175,7 @@ static char lcdShadow[LCD_ROWS][LCD_COLS];
 static bool lcdSkip = false;
 
 
+// clear the shadow buffer for the LCD
 static void lcdClearShadow()
 {
     memset(lcdShadow, 0, sizeof(lcdShadow)); // '\0' = unknown -> every char is written again
@@ -188,6 +190,7 @@ static bool lcdFullRedraw()
 }
 
 
+// move the cursor to the home position (row 0) and handle periodic full redraws
 static void lcdHome()
 {
     lcdRow = 0;
@@ -239,7 +242,7 @@ static void lcdLine(const char * buf)
         shadow[i] = c;
 
         // call often
-        pollGps(); // one char = 6 I2C transfers (~1.6 ms); a full redraw (~130 ms) > 67 ms the GPS buffer lasts
+        gpsPoll(); // one char = 6 I2C transfers (~1.6 ms); a full redraw (~130 ms) > 67 ms the GPS buffer lasts
         if (i2cCheck())
             lcdSkip = true; // the display is resynced, shadow cleared -> the rest next time
     }
@@ -261,13 +264,13 @@ enum class LineValue : uint8_t
 
 
 // one display line: label on the left, value right-aligned to the line end
-// (the value field starts 1 char after the label - no overlap even with a long label)
+// (the value field starts right after the label: a too long value first fills the gap, then it's cut)
 // label in flash (F("...")): a plain "..." string is copied to RAM at the start, and RAM is short
 static void labelValueLine(const __FlashStringHelper * label, unsigned long value, LineValue kind=LineValue::Number)
 {
     char buf[LCD_BUF_SIZE];
     blankLine(buf);
-    uint8_t col = printString(buf, label, 0, false) + 1;
+    uint8_t col = printString(buf, label, 0, false);
     int8_t reserve = LCD_COLS - col;
 
     switch (kind) {
@@ -425,9 +428,9 @@ void gpsScreen(const DateTime& nowUtc, uint8_t subScreen)
         printString(buf, F("GPS"), 0, false);
 
         // fresh data only (GPS_FRESH_MS), otherwise dashes - old values would look like a working GPS
-        // (hdop and satellites are committed together from GGA -> one flag for both, see gpsSync())
+        // (hdop and satellites are committed together from GGA -> one flag for both, see gpsUpdate())
         if (gpsHdopFresh) {
-            // signal quality 199/hdop - 1 [%], max 100 (hdop 2.00 = 98 %, 4.00 = 48 %), integer: hdop in hundredths
+            // signal quality 199/hdop - 1 [%], max 100 (hdop 2.00 = 98 %, 5.00 = 38 %), integer: hdop in hundredths
             int32_t hdop_x100 = gps.hdop.value();
             int pct = hdop_x100 > 0 ? static_cast<int>(19900l / hdop_x100 - 1) : 0;
             if (pct > 100)
@@ -501,7 +504,7 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
     }
     else if (subScreen == 1) {
         if (!countdown)
-            labelValueLine(F("restart pred"), uptimeSecs, LineValue::Delay);
+            labelValueLine(F("reset pred"), uptimeSecs, LineValue::Delay);
         if (!lcdFullRedraw())
             return;
         labelValueLine(F("I2C timeouty"), i2cNumTimeouts);

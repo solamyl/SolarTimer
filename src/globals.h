@@ -87,13 +87,7 @@
 // The TinyGPSPlus object
 extern TinyGPSPlus gps;
 // serial port to the GPS module
-extern SoftwareSerial ss;
-// GPS data are "fresh" if received within this time [ms] (NMEA sentences every 1 s, one lost one is tolerated).
-// TinyGPS++ isValid() never clears (once valid, valid forever) -> check age(); age() of a never valid value is
-// ULONG_MAX, so "age() < GPS_FRESH_MS" alone covers isValid() too.
-// gps.location is committed only from sentences with a fix (RMC 'A' / GGA quality > 0) -> fresh location = fix now;
-// hdop, satellites, date, time are committed from every sentence, with or without a fix.
-constexpr uint16_t GPS_FRESH_MS = 2000;
+extern SoftwareSerial gpsSerial;
 
 // uRTCLib rtc;
 extern uRTCLib rtc;
@@ -129,20 +123,37 @@ extern LongPressDetector detectReset;
 // uptime counter (secs)
 extern unsigned long uptimeSecs;
 
-// debug print to the serial console
-// message is split into pieces for better sharing of parts of the messages
-// one space is inserted between the strings
-// last string must be empty "\0"
-void debugPrint(const char * str[], bool newLine=true);
-// misc debug info
-void debugInfo();
+
+// *** buttons.cpp ***
+// method for handling buttons to be called often for being responsive
+void handleButtons();
 
 
-// *** main.cpp ***
+// *** gps.cpp ***
+// GPS data are "fresh" if received within this time [ms] (NMEA sentences every 1 s, one lost one is tolerated).
+// TinyGPS++ isValid() never clears (once valid, valid forever) -> check age(); age() of a never valid value is
+// ULONG_MAX, so "age() < GPS_FRESH_MS" alone covers isValid() too.
+// gps.location is committed only from sentences with a fix (RMC 'A' / GGA quality > 0) -> fresh location = fix now;
+// hdop, satellites, date, time are committed from every sentence, with or without a fix.
+constexpr uint16_t GPS_FRESH_MS = 2000;
+
+extern unsigned long datetimeSetTS; // last time of setting clocks
+extern bool gpsHdopFresh; // fresh GGA data (hdop + satellites) - updated by gpsUpdate() every second (GPS_FRESH_MS)
+extern bool gpsFixFresh;  // fresh location = GPS has a fix now - updated by gpsUpdate() every second
+
 // read all characters waiting in the GPS serial buffer and feed them to the NMEA parser
 // call it during long operations too (LCD redraw ~300 ms, sun calculation): the SoftwareSerial RX buffer
 // (64 B) is full in ~67 ms at 9600 Bd, the rest of the NMEA data would be lost (checksum errors)
-void pollGps();
+void gpsPoll();
+
+// GPS: turn off the NMEA sentences not used (only RMC + GGA) - in setup(), waits until 1 s after power-up
+void gpsMinimalSentences();
+// once per second: reception stats, fresh flags, resync of the RTC time and the stored position
+// returns: 0=OK, -1=err no gps signal, +1=sync not necessary, +2=not good conditions for resync
+int gpsUpdate(const DateTime& nowUtc);
+// test if GPS is responding
+// return: 0=OK, -1=error
+int gpsTest();
 
 
 // *** i2c.cpp ***
@@ -158,51 +169,6 @@ void i2cInit();
 // call after I2C operations (pollInputs() in loop(), lcdLine() after every char)
 // return: true = there was a timeout (the operations since the last check may have failed)
 bool i2cCheck();
-
-
-// *** buttons.cpp ***
-// method for handling buttons to be called often for being responsive
-void handleButtons();
-
-
-// *** gps.cpp ***
-extern unsigned long datetimeSetTS; // last time of setting clocks
-extern bool gpsHdopFresh; // fresh GGA data (hdop + satellites) - updated by gpsSync() every second (GPS_FRESH_MS)
-extern bool gpsFixFresh;  // fresh location = GPS has a fix now - updated by gpsSync() every second
-
-extern DateTime sunsetTimeLocal; // sunset today localtime
-extern DateTime sunriseTimeLocal; // sunrise next day localtime
-extern DateTime switchOnTimeUtc; // this day evening utc
-extern DateTime switchOnTimeLocal; // this day evening localtime
-extern DateTime switchOffTimeUtc; // next day morning utc
-extern DateTime switchOffTimeLocal; // next day morning localtime
-
-// return RTC current time (UTC) using DateTime object
-DateTime rtcCurrentTime();
-// conversion to localtime
-// input: utc
-// output: time adjusted to TZ and DST
-DateTime localDateTime(const DateTime& dt);
-
-// GPS: turn off the NMEA sentences not used (only RMC + GGA) - in setup(), waits until 1 s after power-up
-void gpsMinimalSentences();
-// GPS sync: time to RTC and position to config
-// returns: 0=OK, -1=err no gps signal, +1=sync not necessary, +2=not good conditions for resync
-int gpsSync(const DateTime& nowUtc);
-// calc all the dates
-// inputs: force - recalc even if it was recalculated shortly
-// returns: 0=OK, -1=err/problem, +1=not necessary
-int calculateSwitchTimes(const DateTime& nowUtc, bool force=false);
-// test if GPS is responding
-// return: 0=OK, -1=error
-int gpsTest();
-// test if realtime clock is responding
-// return: 0=OK, -1=error
-int rtcTest();
-// test of the RTC battery backup: rtcBatteryFailed (from the last power-up) or the battery mode switched off (EOSC bit,
-// read by the last rtc.refresh() - call after rtcTest()); a weak battery is found only after a power cut + restart
-// return: 0=OK, -1=error
-int rtcBatteryTest();
 
 
 // *** print.cpp ***
@@ -237,7 +203,7 @@ int printString(char * buf, const char * value, int8_t reserve=0, bool terminate
 // the same for a string in flash: printString(buf, F("text"), ...) - saves RAM (a plain "text" is copied to RAM)
 int printString(char * buf, const __FlashStringHelper * value, int8_t reserve=0, bool terminate=true);
 
-// print delay (secs) in form from secs to days
+// print delay (secs) in form from secs to days, from 1000 days years with 2 decimals ("2.73 let")
 // returns: length of the output string stored in buf
 int printDelay(char * buf, unsigned long value, int8_t reserve=0, bool terminate=true);
 
@@ -255,11 +221,47 @@ int printTime(char * buf, const DateTime& time, int8_t precision=3, bool termina
 int printDateTime(char * buf, const DateTime& datetime, int8_t precision=3, bool terminate=true);
 
 
+// *** rtc.cpp ***
+// init the RTC in setup(): DS3231 model, battery mode on, after a stopped clock (power cut with a dead battery)
+// reset the time; sets rtcBatteryFailed (eeprom.h) - call after statsStart(), which clears it at a power-up
+void rtcInit();
+// reset the RTC time to 01.01.2000 00:00:00 = "not set" (no switching until the next GPS resync)
+void rtcReset();
+// set the RTC to the given time (UTC), read it back and compare
+// return: true = written and verified, false = the read-back time differs (corrupted write)
+bool rtcSet(const DateTime& t);
+// return RTC current time (UTC) using DateTime object (from the last rtc.refresh(); invalid date -> 01.01.2000)
+DateTime rtcCurrentTime();
+// conversion to localtime
+// input: utc
+// output: time adjusted to TZ and DST
+DateTime localDateTime(const DateTime& dt);
+// test if realtime clock is responding
+// return: 0=OK, -1=error
+int rtcTest();
+// test of the RTC battery backup: rtcBatteryFailed (from the last power-up) or the battery mode switched off (EOSC bit,
+// read by the last rtc.refresh() - call after rtcTest()); a weak battery is found only after a power cut + restart
+// return: 0=OK, -1=error
+int rtcBatteryTest();
+
+
 // *** switch.cpp ***
+extern DateTime sunsetTimeLocal; // sunset today localtime
+extern DateTime sunriseTimeLocal; // sunrise next day localtime
+extern DateTime switchOnTimeUtc; // this day evening utc
+extern DateTime switchOnTimeLocal; // this day evening localtime
+extern DateTime switchOffTimeUtc; // next day morning utc
+extern DateTime switchOffTimeLocal; // next day morning localtime
+
 // initialize switch pin for output
 void initSwitch();
+// calc all the dates
+// inputs: force - recalc even if it was recalculated shortly
+// returns: 0=OK, -1=err/problem, +1=not necessary
+int calculateSwitchTimes(const DateTime& nowUtc, bool force=false);
 // check switch status
-void checkSwitch(const DateTime& nowUtc);
+// returns: the real inspected state of the switch (true=ON, false=OFF)
+bool checkSwitch(const DateTime& nowUtc);
 
 // return number of seconds to the nearest switch to the given state
 // state = true for switch-ON, false for switch-OFF

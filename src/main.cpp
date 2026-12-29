@@ -31,13 +31,16 @@
 // The TinyGPSPlus object
 TinyGPSPlus gps;
 // The serial connection to the GPS device
-SoftwareSerial ss(4/*RXpin*/, 3/*TXpin*/);
+SoftwareSerial gpsSerial(4/*RXpin*/, 3/*TXpin*/);
 
 // uRTCLib rtc; RTC time is in UTC
 uRTCLib rtc(0x68); //i2c addr
 
 // eeprom memory 4096 bytes
 AT24C32 eeprom(0x57); //i2c addr
+// app configuration and persistent statistics - stored in the EEPROM (see eeprom.h)
+Config_s config;
+Stats_s stats;
 
 // lcd display
 LcdDisplay lcd(LCD_I2C_ADDR, LCD_COLS, LCD_ROWS);  // address and size see globals.h, class FEATURE_LCD_UTF8 (globals.h)
@@ -53,9 +56,7 @@ unsigned long uptimeSecs = 0;
 
 
 
-/**** MAIN ****/
-
-// watchdog off right after a reset, before the C runtime starts (section .init3): after a watchdog reset
+// WATCHDOG OFF right after a reset, before the C runtime starts (section .init3): after a watchdog reset
 // (FEATURE_WATCHDOG or the RESET procedure in buttons.cpp) it stays on with the shortest timeout (16 ms)
 // and would reset the program again and again during the start.
 // Optiboot (nano_new) already does the same before it starts the program (MCUSR = 0, watchdog off), so this
@@ -69,6 +70,9 @@ void earlyInit()
     wdt_disable();
 }
 
+
+
+/**** MAIN ****/
 
 void setup()
 {
@@ -88,56 +92,23 @@ void setup()
     initSwitch();
 
     // serial port to gps
-    ss.begin(9600);
+    gpsSerial.begin(9600);
 
     // persistent statistics: count this start (power-up or restart) - before the RTC check
     // (rtcBatteryFailed is cleared at a power-up, the check below can only set it)
     statsStart();
 
-    // init rtc
-    rtc.set_model(URTCLIB_MODEL_DS3231);
-    //rtc.set_12hour_mode(false); //24h mode
-    if (!rtc.enableBattery()) {
-        Serial.println("RTC: battery error!");
-        rtcBatteryFailed = true;
-        //const char * msg[] = {"RTC:", "battery error!", ""};
-        //debugPrint(msg);
-    }
-    // refresh data from RTC HW in RTC class object so flags like rtc.lostPower(), rtc.getEOSCFlag(), etc, can get populated
-    rtc.refresh();
-    if (rtc.lostPower()) {
-        rtcBatteryFailed = true; // the clock stopped while unpowered -> battery dead or missing
-        Serial.print("RTC: power lost");
-        Serial.print(" - resetting!");
-        Serial.println();
-        //const char * msg[] = {"RTC:", "power lost", " - resetting!", ""};
-        //debugPrint(msg);
-        // RTCLib::set(byte second, byte minute, byte hour, byte dayOfWeek, byte dayOfMonth, byte month, byte year)
-        rtc.set(0, 0, 0, 6, 1, 1, 0);
-        rtc.lostPowerClear();
-    }
+    // init rtc (battery mode, clock stopped during the power cut -> reset)
+    rtcInit();
 
-    // load config
-    if (config.loadData() < 0) {
-        // config is not valid
-        Serial.print("EEPROM: invalid content");
-        Serial.print(" - resetting!");
-        Serial.println();
-        //const char * msg[] = {"EEPROM:", "invalid content", " - resetting!", ""};
-        //debugPrint(msg);
-        config = Config_s(); //reseting with defaults
-        config.saveData();
-    }
-    config.debugPrint();
+    // load config (defaults if not valid)
+    configLoad();
 
     // buttons init
     buttonSelect.begin();
     buttonPlus.begin();
     buttonMinus.begin();
     detectReset.begin();
-
-    // print misc info
-    debugInfo();
 
     // GPS: only the sentences we use
     gpsMinimalSentences();
@@ -146,17 +117,10 @@ void setup()
     // watchdog on - from now on loop() must run at least once in 8 s, otherwise reset (see globals.h);
     // at the end of setup(): the start takes > 1 s (gpsMinimalSentences)
     wdt_enable(WDTO_8S);
-    Serial.println(F("Watchdog: 8 s"));
+    Serial.println(F("Watchdog: 8s"));
 #endif
-}
 
-
-// read waiting GPS data (see globals.h)
-void pollGps()
-{
-    while (ss.available()) {
-        gps.encode(ss.read());
-    }
+    Serial.println(F("Setup complete\n===\n"));
 }
 
 
@@ -165,10 +129,10 @@ void pollGps()
 // handleButtons() changes the program state - next screen + refreshScreen (display() clears it at its end,
 // so a key press would be lost and the screen drawn half old / half new), config values (switch ON/OFF times
 // computed with different settings), and RESET even sets the RTC, saves the config and reboots.
-// Inside long operations call only pollGps() - it just feeds the NMEA parser.
+// Inside long operations call only gpsPoll() - it just feeds the NMEA parser.
 static void pollInputs()
 {
-    pollGps();
+    gpsPoll();
     i2cCheck(); // after the I2C operations of the previous step (RTC, EEPROM, display)
     handleButtons();
 }
@@ -189,20 +153,21 @@ void loop()
     unsigned long now = millis();
     //Serial.println(now);
 
-    // if config has changed
+    // if config has changed in RAM (invalid CRC)
+    // save it, re-calc the switch times and redraw the screen
     bool recalc = false;
     if (!config.isCrcValid()) {
         recalc = true;
         refreshScreen = true;
         config.saveData();
-        config.debugPrint();
+        //config.debugPrint();
     }
 
     // refresh things - do once per second
     if (refreshScreen || (now - last) >= 999/*little bit less than 1sec*/) {
 
         Serial.print(now);
-        Serial.print(" \t");
+        Serial.print(F(" \t"));
 
         // update uptime counter
         acc += now - last;
@@ -218,23 +183,34 @@ void loop()
         char buf[32];
         printDateTime(buf, nowUtc);
         Serial.print(buf);
-        Serial.print(" \t");
+        Serial.print(F(" \t"));
 
         // resync locality and rtc if necessary
-        gpsSync(nowUtc);
+        gpsUpdate(nowUtc);
+
+        Serial.print(gps.hdop.value());
+        Serial.print(F("-"));
+        Serial.print(gps.satellites.value());
+        Serial.print(gpsFixFresh ? F(" fix") : F(" ---"));
+        Serial.print(F(" \t"));
 
         pollInputs(); //call often
 
         calculateSwitchTimes(nowUtc, recalc);
-        checkSwitch(nowUtc);
+        bool sw = checkSwitch(nowUtc);
+        Serial.print(sw ? F("ON") : F("OFF"));
+        Serial.print(F(" \t"));
 
         pollInputs(); //call often
 
-unsigned long t1, t2;
-t1=millis();
+//unsigned long t1, t2;
+//t1=millis();
         // refresh display
         display(nowUtc);
-t2=millis();Serial.print("display(): ");Serial.println(t2-t1);
+//t2=millis();Serial.print(F("display(): "));Serial.println(t2-t1);
+
+        // end of 1 sec line
+        Serial.println();
 
         // notice timestamp of the last "refresh"
         last = now;
@@ -244,101 +220,3 @@ t2=millis();Serial.print("display(): ");Serial.println(t2-t1);
     pollInputs();
 }
 
-
-// debug print to the serial console
-// message is split into pieces for better sharing of parts of the messages
-// one space is inserted between the strings
-// last string must be empty "\0"
-void debugPrint(const char * str[], bool newLine/*=true*/)
-{
-    int i = 0;
-    while (str[i][0] != '\0') {
-        Serial.print(str[i]);
-        Serial.print(" ");
-        i++;
-    }
-    if (newLine)
-        Serial.println();
-}
-
-
-// misc debug info
-void debugInfo()
-{
-    /*Serial.print("sizeof(gps)=");
-    Serial.println(sizeof(gps));
-    Serial.print("sizeof(ss)=");
-    Serial.println(sizeof(ss));
-    Serial.print("sizeof(rtc)=");
-    Serial.println(sizeof(rtc));
-    Serial.print("sizeof(eeprom)=");
-    Serial.println(sizeof(eeprom));
-    Serial.print("sizeof(lcd)=");
-    Serial.println(sizeof(lcd));
-    Serial.print("sizeof(buttonSelect)=");
-    Serial.println(sizeof(buttonSelect));
-    Serial.print("sizeof(buttonPlus)=");
-    Serial.println(sizeof(buttonPlus));
-    Serial.print("sizeof(buttonMinus)=");
-    Serial.println(sizeof(buttonMinus));
-    Serial.print("sizeof(detectReset)=");
-    Serial.println(sizeof(detectReset));
-    Serial.print("sizeof(uptimeSecs)=");
-    Serial.println(sizeof(uptimeSecs));*/
-    
-    /*Serial.print("sizeof(config)=");
-    Serial.println(sizeof(config));
-    Serial.print("sizeof(DateTime::daysInMonth)=");
-    Serial.println(sizeof(uint8_t)*12);
-    Serial.print("sizeof(backlightTS)=");
-    Serial.println(sizeof(backlightTS));
-    Serial.print("sizeof(backlightOn)=");
-    Serial.println(sizeof(backlightOn));
-    Serial.print("sizeof(refreshScreen)=");
-    Serial.println(sizeof(refreshScreen));
-    Serial.print("sizeof(screenSelector)=");
-    Serial.println(sizeof(screenSelector));*/
-
-    /*Serial.print("sizeof(datetimeSetTS)=");
-    Serial.println(sizeof(datetimeSetTS));
-    Serial.print("sizeof(positionSetTS)=");
-    Serial.println(sizeof(unsigned long));
-    Serial.print("sizeof(switchTimesCalcTS)=");
-    Serial.println(sizeof(unsigned long));
-    Serial.print("sizeof(sunsetTimeLocal)=");
-    Serial.println(sizeof(sunsetTimeLocal));
-    Serial.print("sizeof(sunriseTimeLocal)=");
-    Serial.println(sizeof(sunriseTimeLocal));
-    Serial.print("sizeof(switchOnTimeUtc)=");
-    Serial.println(sizeof(switchOnTimeUtc));
-    Serial.print("sizeof(switchOnTimeLocal)=");
-    Serial.println(sizeof(switchOnTimeLocal));
-    Serial.print("sizeof(switchOffTimeUtc)=");
-    Serial.println(sizeof(switchOffTimeUtc));
-    Serial.print("sizeof(switchOffTimeLocal)=");
-    Serial.println(sizeof(switchOffTimeLocal));
-    Serial.print("sizeof(TZ_offset)=");
-    Serial.println(sizeof(const TimeSpan));
-    Serial.print("sizeof(DST_offset)=");
-    Serial.println(sizeof(const TimeSpan));*/
-
-    /*Serial.print("sizeof(currentSwitchState)=");
-    Serial.println(sizeof(bool));
-    Serial.print("sizeof(newSwitchState)=");
-    Serial.println(sizeof(bool));
-    Serial.print("sizeof(switchDelayStartTS)=");
-    Serial.println(sizeof(unsigned long));*/
-
-    /*Serial.print("sizeof(DateTime)=");
-    Serial.println(sizeof(DateTime));
-    Serial.print("sizeof(TimeSpan)=");
-    Serial.println(sizeof(TimeSpan));
-    Serial.print("sizeof(Button)=");
-    Serial.println(sizeof(Button));
-    Serial.print("sizeof(int)=");
-    Serial.println(sizeof(int));
-    Serial.print("sizeof(long)=");
-    Serial.println(sizeof(long));
-    Serial.print("sizeof(float)=");
-    Serial.println(sizeof(float));*/
-}

@@ -62,7 +62,7 @@ bool i2cCheck()
 
     if (i2cNumTimeouts < 0xFFFF)
         ++i2cNumTimeouts;
-    Serial.print(F("I2C timeout #"));
+    Serial.print(F("\nI2C timeout #"));
     Serial.println(i2cNumTimeouts);
 
     busClear(); // always - harmless when the bus is free (just a STOP)

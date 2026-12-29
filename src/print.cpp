@@ -185,12 +185,13 @@ int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool termi
 
 #else
 
-// print delay (secs) in form from secs to days, e.g. "12 dni", "3 hod", "59 min", "0 sec"
+// print delay (secs) in form from secs to days, e.g. "12 dni", "3 hod", "59 min", "0 sec",
+// from 1000 days years with 2 decimals: "2.73 let" (year = 365.25 days)
 // returns: length of the output string stored in buf
 int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool terminate/*=true*/)
 {
     static const unsigned long unitSecs[] PROGMEM = {86400ul, 3600ul, 60ul, 1ul};
-    static const char unitNames[] PROGMEM = "dnihodminsec"; // 3 chars per unit
+    static const char unitNames[] PROGMEM = "dnihodminseclet"; // 3 chars per unit
 
     // biggest unit not greater than the value (seconds for 0)
     uint8_t u = 0;
@@ -199,7 +200,13 @@ int printDelay(char * buf, unsigned long value, int8_t reserve/*=0*/, bool termi
         ++u;
 
     char tmp[12];
-    int i = printFixed(tmp, value / unit, 0, false, 0, false);
+    int i;
+    if (value >= 1000ul * 86400ul) { // from 1000 days years with 2 decimals ("2.73 let")
+        i = printFixed(tmp, value / 315576ul/*1/100 of 365.25 days*/, 2, false, 0, false);
+        u = 4;
+    }
+    else
+        i = printFixed(tmp, value / unit, 0, false, 0, false);
     tmp[i++] = ' ';
     for (uint8_t k = 0; k < 3; ++k)
         tmp[i++] = pgm_read_byte(&unitNames[u * 3 + k]);

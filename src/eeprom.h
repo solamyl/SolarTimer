@@ -60,6 +60,9 @@ struct EepromData
 };
 
 
+
+// ======== config object ========
+
 // the EEPROM structs are "packed" with fixed-size types (int16_t, not int): the same layout everywhere -
 // on AVR packed changes nothing (no padding there), but the VS Code IntelliSense computes the layout like on x64
 // (int = 4 B, float/uint32_t aligned to 4 B -> padding) and its static_assert would fail without it
@@ -74,8 +77,9 @@ struct __attribute__((packed)) Config_s : EepromData<Config_s, EEPROM_CONFIG_ADD
     // delay switching the switch by this number of seconds
     int16_t switchTimeDelay;
 
-    // default values in default constructor
-    Config_s() : latitude(0.0), longitude(0.0), hdop_x100(-1), switchSunAltitude_x10(-25), switchTimeDelay(0)
+    // default values in default constructor (noinline: used 3x, each inlined copy costs ~70 B)
+    __attribute__((noinline)) Config_s()
+        : latitude(0.0), longitude(0.0), hdop_x100(-1), switchSunAltitude_x10(-25), switchTimeDelay(0)
     {
     }
 
@@ -89,6 +93,13 @@ static_assert(sizeof(Config_s) == 16, "Config_s layout in EEPROM changed");
 // app configuration
 extern Config_s config;
 
+// load the config from the EEPROM - call in setup() once, after Wire is up; if not valid (CRC), the defaults
+// are used and saved (the sun altitude is set again by the buttons, the position comes again from GPS)
+void configLoad();
+
+
+
+// ======== persistent statistics ========
 
 // persistent statistics in EEPROM (EEPROM_STATS_ADDR) - survive power cuts and the RESET procedure
 struct __attribute__((packed)) Stats_s : EepromData<Stats_s, EEPROM_STATS_ADDR>
@@ -100,7 +111,8 @@ struct __attribute__((packed)) Stats_s : EepromData<Stats_s, EEPROM_STATS_ADDR>
     uint16_t numPowerOns;   // cold starts (after a power-up)
     uint16_t numWarmResets; // warm starts (no power cut): watchdog, RESET procedure, reset button, program upload
 
-    Stats_s() : uptimeSecs(0), numPowerOns(0), numWarmResets(0)
+    // noinline: used 3x, inlined copies cost more than a call
+    __attribute__((noinline)) Stats_s() : uptimeSecs(0), numPowerOns(0), numWarmResets(0)
     {
     }
 

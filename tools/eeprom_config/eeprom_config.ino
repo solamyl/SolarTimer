@@ -307,7 +307,7 @@ void clearStats()
 // h: list of the keys (also at start)
 void printHelp()
 {
-    Serial.println(F(""));
+    Serial.println();
     Serial.println(F("=== SolarTimer EEPROM config & statistics ==="));
     Serial.println(F("keys:"));
     Serial.println(F("'r' = read config"));
