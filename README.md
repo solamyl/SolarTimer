@@ -626,9 +626,10 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 - [x] GPS reception stats (`gpsUpdate()`): each TinyGPS++ counter read once — store the new period's start offset
       first, compute the finished period from it. −98 B flash (2026-12-30): the compiler re-read `gps.*` after each
       store to the `unsigned long` stats arrays (same type → they might alias).
-- [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
-      `buttons.cpp` — the RTC part is shared as `rtcReset()` since 2026-12-29), `commitConfig()`
-      (`updateCrc(); saveData();`), `rtcDateValid()` (same check in `rtcCurrentTime()` and `rtcTest()`, both in `rtc.cpp`).
+- [x] Small helpers (est. 80–150 B), done 2026-12-30: `rtcDateValid()` (static in `rtc.cpp`, the same day/month check
+      in `rtcCurrentTime()` and `rtcTest()`) −22 B flash. `factoryReset()` and `commitConfig()` (`updateCrc(); saveData();`)
+      no longer needed: the full reset sequence is only in `buttons.cpp` now (`rtcReset()` shared since 2026-12-29),
+      the `updateCrc(); saveData();` pair doesn't occur any more.
 - [x] `TZ_offset`/`DST_offset` as `constexpr` (+ `constexpr` `TimeSpan` constructors): −72 B flash (no runtime init code), −8 B RAM (2026-12-29).
       Not worth it: `DateTime::daysInMonth` + `screenSequence` to PROGMEM (18 B RAM, needs `pgm_read_byte()`).
 - Not worth it: sharing Serial string fragments (after `F()` each extra call costs as much as it saves);
@@ -781,6 +782,8 @@ Two possible causes:
       is accurate far below 1 s, HDOP matters only for the position — the strict limits for the position stay.
 - Done (2026-12-26): [freshness check for HDOP](#gps-data-freshness), and the RTC is set only with a fresh fix.
 - [ ] Show a warning on the display when the last resync is older than e.g. 8 days (instead of only the number).
+      Not planned (2026-12-30): nobody watches the display in the switchboard, it is checked only when something
+      seems wrong — then `rtc sync pred` on the GPS screen and the diagnostic screens show it. A warning would cost code.
 
 #### 4b. GPS module reset when no valid sentences arrive
 The NEO-6M can be reset by the binary command **UBX-CFG-RST** ([NEO-6M_protocol.pdf](docs/NEO-6M_protocol.pdf)
@@ -825,7 +828,8 @@ an Arduino pin with a P-MOSFET).
       Done 2026-12-29 (+54 B): `printDelay()` shows from 1000 days years with 2 decimals, "2.73 let" (integer math:
       value / hundredths of a year, `printFixed()` with 2 decimals, truncated; year = 365.25 days: 1/100 = 315576 s, an exact integer). Label shortened to
       `reset pred` (10 chars + space -> 9 chars for the value): fits up to "99.99 let" (100 years). "2r 270d" (years + days) measured +140..178 B.
-- [ ] Record the reset cause (partly: warm starts are counted, but not why — watchdog / button / upload): Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
+- [ ] Record the reset cause — not planned (2026-12-30): costs code and adds nothing in operation, where only
+      two causes happen: a power cut (= `studene starty`) or the watchdog (= `teple starty`). Original note: (partly: warm starts are counted, but not why — watchdog / button / upload): Optiboot 4.4 (nano_new) reads and clears MCUSR and doesn't pass it to the sketch,
       so the sketch can't see WDRF. Use WDT "interrupt + reset" mode: in the WDT ISR write to internal EEPROM
       (the ATmega328P's own 1 KB EEPROM via `<avr/eeprom.h>` — independent of I²C; currently unused,
       config lives in the external AT24C32 at 0x57; use `eeprom_update_*`, only on reset, never in `loop()`)
@@ -837,6 +841,8 @@ an Arduino pin with a P-MOSFET).
 
 ### 6. Possible features
 - [ ] **Separate sun altitude for switch-ON and switch-OFF** (SLUNCE ZAP / SLUNCE VYP).
+      Not planned (2026-12-30): light measurements found one sun altitude setting that works subjectively right
+      for both switch-ON and switch-OFF.
       Observation: with −2.5° the evening switch-on feels right, but the morning switch-off feels late.
       The code is symmetric (`switch.cpp` `calculateSwitchTimes` passes the same `SUNRISESET_STD_ALTITUDE + switchSunAltitude_x10/10`
       to `sunEvent()` for sunset and sunrise), so it's perception (eyes dark-adapted in the morning,

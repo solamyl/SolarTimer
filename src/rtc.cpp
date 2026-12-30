@@ -68,12 +68,19 @@ bool rtcSet(const DateTime& t)
 }
 
 
-// return RTC current time (UTC) using DateTime object
-DateTime rtcCurrentTime()
+// day and month read from the RTC are in range (otherwise probably an RTC error)
+static bool rtcDateValid()
 {
     uint8_t d = rtc.day();
     uint8_t m = rtc.month();
-    if (d < 1 || d > 31 || m < 1 || m > 12) //probably rtc error
+    return d >= 1 && d <= 31 && m >= 1 && m <= 12;
+}
+
+
+// return RTC current time (UTC) using DateTime object
+DateTime rtcCurrentTime()
+{
+    if (!rtcDateValid()) //probably rtc error
         return DateTime(); //return default date 01.01.2000 00:00:00
 
     return DateTime(rtc.year() + 2000, rtc.month(), rtc.day(), rtc.hour(), rtc.minute(), rtc.second());
@@ -197,9 +204,7 @@ int rtcTest()
     if (rtc.refresh() == false)
         return -1; //error refreshing the data from rtc
 
-    uint8_t d = rtc.day();
-    uint8_t m = rtc.month();
-    if (d < 1 || d > 31 || m < 1 || m > 12)
+    if (!rtcDateValid())
         return -1; //probably rtc error
 
     return 0;
