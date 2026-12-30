@@ -809,9 +809,17 @@ an Arduino pin with a P-MOSFET).
       `gpsMinimalSentences()` again (blocks ~1.2 s in total, watchdog 8 s). Serial: `GPS: module reset`.
       Repeats every ~60 s while nothing valid arrives — harmless; a frozen module or a wiring problem shows GPS FAIL,
       only a power cycle helps. Not done (code size for a rarely used feature): back-off, hot → cold escalation.
-- [ ] Optional, gentler: valid sentences arrive but **no fix for a long time** (RMC status `V`, e.g. > 30 min)
-      although there was a fix before → "warm start + HW reset", at most once per few hours (a cold/warm
-      acquisition in a metal box can take minutes; no fix may also just be bad reception — not a module fault).
+- [x] Valid sentences arrive but **no verified fix for a long time** → the same `gpsReset()` (cold + HW).
+      Done 2026-12-30: 20000 stats periods (~2.3 days, `noFixPeriods`), zeroed in the stats block when
+      `nowTS - verifiedTS < 10000` (a verified fix in the last period, same style as `silentPeriods`);
+      repeats every ~2.3 days while there is no fix; +100 B flash, +2 B RAM. A long limit on purpose: no fix
+      is usually bad reception (a reset doesn't help), the RTC keeps the time for months, and a cold reset
+      only discards ephemerides that are stale after days anyway.
+      Possible −44 B: zero it in `gpsRmcGgaMatch()` instead (the 32-bit subtract + compare is ~52 B on AVR,
+      two `sts` are 8 B); kept the more readable variant for now.
+- [ ] Possible saving (est. 60–90 B, not measured): `gpsHdopFresh` / `gpsFixFresh` use `gps.*.age()` — each
+      calls `millis()` and does a 32-bit subtract + compare. Derive both from `verifiedAge` (already computed
+      in `gpsUpdate()`); the meaning changes from "any sentence" to "verified RMC × GGA fix".
 - [x] Count GPS resets: `gpsNumResets` (RAM, since the start), `GPS resety` on screen 0x31 (the free 4th line).
       Done 2026-12-30: +74 B flash, +2 B RAM.
 - [x] Add reset keys to `tools/gps_passthrough` (hot / cold start) to see how fast the module gets a fix again.
@@ -897,7 +905,8 @@ an Arduino pin with a P-MOSFET).
       −2.5° setting = centre at −3.33°). Fix the drawing (line to the upper limb, or text
       "0° = západ/východ slunce" instead of "horizont 0°"); keep the calculation as is.
       Interpreting the value as the centre altitude would switch ON 5–6.5 min earlier and OFF 5–6.5 min later.
-- [ ] **`printFloat`: print NaN / ±Inf** (debug safety net). Both checks are commented out in `print.cpp`
+- [x] **`printFloat`: print NaN / ±Inf** (debug safety net). **Done 2026-12-30**: the combined `isfinite`
+      test with `F()` strings, +82 B flash (28064 → 28146 B), RAM unchanged (1145 B). Original notes: Both checks are commented out in `print.cpp`
       (decided 2026-12-25). Today's callers — lat/lon, sun altitude — are always finite, so nothing is lost
       in normal operation. The NaN check was originally added (commit `05a26c5`) for the debug prints of
       `sunset`/`sunrise` in `gps.cpp` (removed 2026-12-26 with the sun event refactor, see git history): SolarCalculator returns NaN when the sun doesn't

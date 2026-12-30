@@ -185,6 +185,12 @@ void loop()
         Serial.print(buf);
         Serial.print(F(" \t"));
 
+        // current config hdop and seconds since last RTC resync
+        Serial.print(config.hdop_x100);
+        Serial.print(F(", "));
+        Serial.print((now - datetimeSetTS) / 1000);
+        Serial.print(F(" \t"));
+
         // resync locality and rtc if necessary
         gpsUpdate(nowUtc);
 

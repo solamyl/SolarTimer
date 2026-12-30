@@ -41,6 +41,11 @@ static unsigned long charsProcessed[2] = {0, 0};
 static unsigned long failedChecksum[2] = {0, 0};
 static unsigned long passedChecksum[2] = {0, 0};
 
+// 6 statsperiods (60 s) in a row without a valid sentence -> reset the module
+static uint8_t silentPeriods = 0;
+// stats periods since the last verified fix, see gpsUpdate()
+static uint16_t noFixPeriods = 0;
+
 
 // ===== verification of received GPS sentences =====
 
@@ -97,7 +102,9 @@ static void gpsRmcGgaMatch()
     if (fabs(rmcFix.lat - ggaFix.lat) <= MATCH_TOLERANCE_DEG
             && fabs(rmcFix.lng - ggaFix.lng) <= MATCH_TOLERANCE_DEG) {
         // positions are close enough - store verified data
-        verifiedTS = millis(); //nowTS of last successful fix
+        verifiedTS = millis(); //nowTS of the last successful fix
+        //noFixPeriods = 0; //we have a fix => reset counter
+
         verifiedTime = DateTime(gps.date.year(), gps.date.month(), gps.date.day(), // date from this pair's RMC
                 gps.time.hour(), gps.time.minute(), gps.time.second());
         verifiedLat = f.lat;
@@ -213,12 +220,19 @@ int gpsUpdate(const DateTime& nowUtc)
         Serial.print(F("passedChecksum="));
         Serial.println(passedChecksum[sp]);*/
 
-        // 6 periods (60 s) in a row without a valid sentence -> reset the module
-        static uint8_t silentPeriods = 0;
-        // reset counter if there is a valid sentence in this period, otherwise increment
+        // 60 sec without a valid sentence => reset gps module
+        // if at least one valid sentence received reset counter, otherwise increment
         silentPeriods = passedChecksum[sp] ? 0 : silentPeriods + 1;
         if (silentPeriods >= 6) { //if one minute of silence
             silentPeriods = 0;
+            gpsReset();
+        }
+
+        // ~2.3 days (20000 periods) without a verified fix => reset (may indicate a stuck gps)
+        // !! EXPENSIVE TEST (32-bit compare) !!
+        noFixPeriods = (nowTS - verifiedTS < 10000ul) ? 0 : noFixPeriods + 1; //reset if we recently had a fix
+        if (noFixPeriods >= 20000) {
+            noFixPeriods = 0;
             gpsReset();
         }
 
@@ -232,6 +246,7 @@ int gpsUpdate(const DateTime& nowUtc)
 
     // freshness of the GPS data, once per second here - now used only for display and gpsTest()
     // (each TinyGPS++ age() is inlined: millis() call + 32-bit compare, ~35 B per use)
+    // !! EXPENSIVE TEST (32-bit compare) !!
     gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; //hdop + satellites (committed together from GGA)
     gpsFixFresh = gps.location.age() < GPS_FRESH_MS; //location is committed only from sentences with a fix
 
