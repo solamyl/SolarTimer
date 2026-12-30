@@ -162,14 +162,15 @@ shows it as a percentage (`199/HDOP − 1`, max 100 %) and the number of satelli
 satellite (antenna, position, cold start — can take 15–30 min indoors). Without a fresh fix the `gps:` line shows
 dashes; `mem:` is the stored position (dashes = none stored yet).
 
-**Time (RTC).** The clock is set from GPS only with a fresh fix (position and time received within the last second):
+**Time (RTC).** The clock is set from GPS only with a fresh verified fix (RMC and GGA sentences of the same second
+agree, received within the last second; the position is stored only from such a fix too):
 
 | GPS signal | GPS screen | the clock is set |
 |---|---|---|
 | best HDOP ever (better than the one stored with the position) | — | immediately |
 | HDOP < 2 | ≥ 98 % | every hour |
 | HDOP 2–5 | 38–98 % | after a restart, then every 7 days — only if it differs by ≥ 3 s |
-| HDOP 5–50 | 3–38 % | only when the clock is not set at all (year 2000, after a reset) |
+| HDOP 5–80 | 1–38 % | the same as HDOP 2–5 (the time of a verified fix is accurate anyway), and when the clock is not set at all (year 2000) |
 | HDOP > 80, no fix | 0 % | never |
 
 The RTC (DS3231) itself drifts at most ~1 min per year, so a resync once in a while is enough; setting it doesn't
@@ -190,7 +191,7 @@ It cannot switch only when the clock was never set (year 2000) or no position is
 it waits for the first GPS fix.
 
 **Reset** (SEL held 3 s): resets the settings (sun altitude, delay), forgets the position and clears the clock,
-then restarts — the time and position are then taken from the first usable GPS fix (HDOP < 50).
+then restarts — the time is then taken from the first verified GPS fix (HDOP < 80), the position with HDOP < 50.
 
 ## Implementation notes
 Things already done that are worth knowing when changing the code later.
@@ -202,7 +203,7 @@ their internal state. All declarations are in `globals.h` (one section per file)
 | File | Contents |
 |---|---|
 | `main.cpp` | `setup()`, `loop()`; global objects: `gps`, `gpsSerial`, `rtc`, `eeprom`, `lcd`, buttons, `config`, `stats`, `uptimeSecs` |
-| `gps.cpp` | GPS only: `gpsPoll()`, `gpsMinimalSentences()`, `gpsUpdate()` (once per second: fresh flags, when to resync the RTC, storing the position), `gpsTest()`, reception statistics |
+| `gps.cpp` | GPS only: `gpsPoll()`, `gpsMinimalSentences()`, `gpsRmcGgaMatch()` (after each sentence: RMC × GGA agree), `gpsUpdate()` (once per second: fresh flags, when to resync the RTC, storing the position), `gpsTest()`, reception statistics |
 | `rtc.cpp` | DS3231: `rtcInit()`, `rtcReset()`, `rtcSet()` (write + read-back check), `rtcCurrentTime()`, `rtcTest()`, `rtcBatteryTest()`; UTC → local time (`localDateTime()`, `isDST_EU()`, `TZ_offset`/`DST_offset`) |
 | `switch.cpp` | switch times from the sun (`calculateSwitchTimes()`, `sunEvent()`, sunset/sunrise and switch times) + the relay (`checkSwitch()`, switch delay, `timeToSwitch()`) |
 | `eeprom.cpp` | EEPROM load/save with CRC, statistics (`statsStart()`, `statsUpdate()`), `.noinit` start counters + `rtcBatteryFailed` |
@@ -417,7 +418,7 @@ sends HDOP 99.99, time from its own clock). `age()` of a never valid value is `U
   `gpsFixFresh` = `gps.location.age() < GPS_FRESH_MS` (= a fix now). Display and `gpsTest()` run after it in the same
   pass and only read the flags — each TinyGPS++ `age()` is inlined (`millis()` + 32-bit compare, ~35 B per use).
 - `gpsUpdate()`: HDOP / satellites only when fresh; the RTC is set only with a fresh fix (date/time come from every
-  RMC, even without a fix).
+  RMC, even without a fix). Since 2026-12-30 only with a verified fix, see the RMC × GGA match below.
 - `gpsTest()` (diagnostic screen): FAIL when no fresh GGA.
 - GPS screen: `GPS --% -- satelitu` without fresh GGA; `gps:      --,     --` without a fresh fix;
   `mem:` dashes when no position is stored yet (`hdop_x100` = −1). Lat/lon through `printLatLon(buf, valid, lat, lon)`
@@ -614,9 +615,9 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
       → `lineStart(buf, label_P)` (blank line + label, labels from flash, see 2a); diagnostic screen rows as a table `{label, test function}` + loop;
       partly done 2026-12-28: `labelValueLine()` for the diagnostic, GPS "rtc sync pred" and info lines (−214 B);
       shared `printLatLon()` / `printRange()`; `switchExpectedSoon` calls `timeToSwitch*` twice → loop.
-- [ ] **Buttons +/−** (est. 150–250 B): mirrored blocks in `buttons.cpp` `handleButtons()`
-      → `dir = plus.wasPressed() - minus.wasPressed()` + one block with `clampAdd(v, step, lo, hi)`;
-      shared `backlightTS = nowTS; refreshScreen = true;`.
+- [x] **Buttons +/−**: mirrored blocks in `buttons.cpp` `handleButtons()` → read SEL/+/− once, shared
+      backlight/refresh, `clampAdd(v, plus - minus, lo, hi)`. Done 2026-12-29 as a cleanup: only −12 B flash
+      (est. 150–250 B not confirmed — LTO had already merged most of the duplication).
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp` — the RTC part is shared as `rtcReset()` since 2026-12-29), `commitConfig()`
       (`updateCrc(); saveData();`), `rtcDateValid()` (same check in `rtcCurrentTime()` and `rtcTest()`, both in `rtc.cpp`).
@@ -687,22 +688,30 @@ lon `3815.96`,W = −38.266 — numbers from other fields that slid into the lat
 Risk: `gpsUpdate()` copies `gps.location` into `config` when HDOP is the best ever (or on the first good fix after
 restart) and the CRC check in `loop()` then saves it to EEPROM → a bogus position could survive restarts and stay
 until an even better HDOP arrives (possibly forever) → switch times computed for another place on Earth.
-- [ ] **Plausibility check before storing the position** (`gps.cpp` `gpsUpdate()`, `setPosition`):
+- [ ] **Plausibility check before storing the position** — not planned (2026-12-30): the RMC × GGA match below
+      is robust enough. Original idea (`gps.cpp` `gpsUpdate()`, `setPosition`):
       store only if the new position is close to the stored one (e.g. within 0.5°), or — when it differs or no
       position is stored yet — only after it has been confirmed by several consecutive consistent readings
       (e.g. within ~0.001° over 10–30 s). Also reject values outside ±90° / ±180°.
-- [ ] **RMC × GGA cross-check** (uses the redundancy: both sentences carry the position of the same epoch):
-      accept a position only if RMC and GGA with the **same UTC time of fix** (hhmmss.ss field) agree
-      within **50 m** — approx. 0.00045° latitude and 0.0007° longitude at 50° N
-      (or `TinyGPSPlus::distanceBetween()` < 50, costs float math / flash). If they disagree, or one of them is
-      missing/corrupted, skip that second — store nothing, wait for the next epoch. A spliced sentence that passed
-      the checksum is off by degrees, so it can't match the other one.
-      Implementation: `TinyGPSCustom` fields for RMC time/lat/lon and GGA time/lat/lon (a few tens of bytes RAM),
-      compare after both are `isUpdated()`.
-      Why a tolerance and not an exact match: identical digits in both sentences are not guaranteed in the
-      u-blox 6 docs (only per-epoch output, GPS.G6-SW-10018 ch. 21.11 UBX,40), and the fix flags differ:
-      RMC `V` vs. GGA quality `6` in dead reckoning (ch. 18 Position Fix Flags; DR is off by default on NEO-6M,
-      DR timeout 0 s) — TinyGPS++ takes GGA `6` as a fix, RMC `V` not.
+- [x] **RMC × GGA match** (uses the redundancy: both sentences carry the position of the same epoch).
+      Done 2026-12-30: +412 B flash, +45 B RAM (27 458 → 27 870 B, 1 095 → 1 140 B). Not tested on the board yet.
+      - `gpsRmcGgaMatch()` (`gps.cpp`) after each complete sentence (`gps.encode()` returns true in `gpsPoll()`):
+        RMC recognized by `date.isUpdated()`, GGA by `hdop.isUpdated()` (date only in RMC, HDOP only in GGA); the
+        updated flags are cleared right away so they don't leak into the next sentence. Each sentence with a fix
+        fills its own slot (time hhmmss.ss + lat/lon), one without a fix empties it.
+      - Slots with the **same UTC time of fix** are compared, **in any order** (the order of sentences is not in the
+        NMEA standard): lat and lon must agree within **0.001°** (~111 m N–S, ~72 m E–W at 50° N). A tolerance, not
+        an exact match: identical positions in both sentences are not guaranteed either (another module may compute
+        them differently); a spliced sentence that passed the checksum is off by degrees, and a single wrong char
+        never passes the XOR checksum. Mismatch → `GPS: RMC/GGA mismatch` on Serial, the pair is dropped.
+      - A match stores the verified time (date from the RMC of the pair), position, HDOP and satellites (from the GGA of
+        the pair — it decides about storing and is stored with the position, an unverified low HDOP would block all
+        later updates); `gpsUpdate()` uses only these
+        (not `gps.*`, a newer unverified sentence may have come since) — time not older than 1 s, position
+        `GPS_FRESH_MS`. Dead reckoning (RMC `V`, GGA `6`) has no RMC position → never verified, intended.
+      - Float compare (`gps.location.lat()`, float precision ~4e-6° is enough): the float code is already in.
+        Integer variants measured more (before storing the verified values: 1e-6° units +678 B, `RawDegrees`
+        compare without division +728 B, float +394 B).
 - [x] **Fewer dropped characters:** done — `GPS chyby` on the diagnostic screen stays at almost 0 (2026-12-29).
       - Done (2026-12-26, +26 B flash): `gpsPoll()` (`gps.cpp`, was `pollGps()` in `main.cpp`) drains `gpsSerial` also inside long operations —
         after every LCD char in `lcdLine()` (`display()` takes up to ~300 ms: each char = 6 separate I²C
@@ -749,6 +758,7 @@ Two possible causes:
   HDOP 5–50, the "after 7 days" rule applies only to HDOP < 5 → the RTC is never set. A long SEL press
   (config + RTC reset → RTC year 2000, position unknown) accepts HDOP < 50 → everything synced at once.
   A plain reset / power cycle would not help here (after a restart HDOP < 5 is required too).
+  Fixed 2026-12-30: HDOP 5–80 now sets the time too (after a restart, then every 7 days), see below.
 - **B) The GPS stopped delivering fresh data** (module hung, lost fix and can't get it back, stopped sending):
   TinyGPS++ keeps the last HDOP valid forever (`isValid()` never clears), but time/date get old → every second
   ends with "GPS: no reliable time yet". Only a power cycle helps (it resets the GPS module too) — the reset button
@@ -757,9 +767,9 @@ Two possible causes:
   (< 100 chars per 10 s or more failed than passed checksums) → B. And note which reset helped
   (SEL long press / reset button / power cycle).
 - Impact is small: DS3231 drifts ±2 ppm ≈ max. 7 s in 40 days, switching kept working, just unverified.
-- [ ] **Fallback for poorer reception:** if the last resync is ≥ 7 days old, accept also HDOP < 10 (or even < 50)
-      for the time, as `setTime = 1` ("set if necessary", only if the difference is ≥ 3 s). HDOP matters for the
-      position, the time from any valid fix is accurate far below 1 s. Keep the strict limits for the position.
+- [x] **Fallback for poorer reception:** done 2026-12-30: HDOP 5–80 (before: 50–80 unused) sets the time like HDOP 2–5
+      (after a restart, then every 7 days, only if it differs by ≥ 3 s; `setTime = 1`). The time from any verified fix
+      is accurate far below 1 s, HDOP matters only for the position — the strict limits for the position stay.
 - Done (2026-12-26): [freshness check for HDOP](#gps-data-freshness), and the RTC is set only with a fresh fix.
 - [ ] Show a warning on the display when the last resync is older than e.g. 8 days (instead of only the number).
 

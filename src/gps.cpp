@@ -35,13 +35,86 @@ static unsigned long failedChecksum[2] = {0, 0};
 static unsigned long passedChecksum[2] = {0, 0};
 
 
+// ===== verification of received GPS sentences =====
+
+// RMC x GGA match: the last fix of each sentence (time hhmmsscc, NO_FIX = none)
+struct NmeaFix {
+    uint32_t time; //time in "decimal code" hhmmsscc (centiseconds)
+    float lat, lng;
+};
+// no-fix constant for NmeaFix.time
+constexpr uint32_t NO_FIX = UINT32_MAX; //0 = 00:00:00.00 = midnight is a valid time
+// max. RMC x GGA difference of lat and lng (0.001 deg @50N: ~111 m N-S, ~72 m E-W)
+constexpr float MATCH_TOLERANCE_DEG = 0.001;
+
+// temporary storage for the last RMC and GGA fixes
+static NmeaFix rmcFix = {NO_FIX, 0, 0};
+static NmeaFix ggaFix = {NO_FIX, 0, 0};
+
+// the last verified fix - gpsUpdate() uses it, not gps.* (a newer unverified sentence may have come since)
+static unsigned long verifiedTS = 0; //millis() timestamp of the last verified fix
+static DateTime verifiedTime; //verified date and time from the last fix
+static float verifiedLat, verifiedLng; //verified position from the last fix
+static int16_t verifiedHdop_x100; //HDOP of the verified fix (from its GGA) - decides about storing it
+static uint8_t verifiedSats; //satellites of the verified fix (from its GGA) - sanity check
+
+
+// pair RMC and GGA with the same fix time (any order), positions must agree within MATCH_TOLERANCE_DEG
+// -> a corrupted sentence that passed the checksum never sets the RTC or the stored position
+static void gpsRmcGgaMatch()
+{
+    bool isRmc = gps.date.isUpdated(); //sentence is RMC, date is only in RMC
+    bool isGga = gps.hdop.isUpdated(); //sentence is GGA, hdop is only in GGA
+    bool hasFix = gps.location.isUpdated() && gps.time.isUpdated(); //location is updated only if there is a fix
+
+    // clear the "updated" flags for the next sentence
+    gps.date.value();
+    gps.hdop.value();
+    uint32_t time = gps.time.value(); //when fix occurred, valid time in hhmmsscc
+    gps.location.rawLat();
+
+    if (isRmc == isGga)
+        return; //both are false=any other sentence, both are true=WTF!?
+
+    // RMC or GGA must have arrived. fill the corresponding storage structure
+    NmeaFix &f = isRmc ? rmcFix : ggaFix;
+    f.time = hasFix ? time : NO_FIX;
+    f.lat = gps.location.lat(); // float: precise enough (~4e-6 deg), its code is already linked
+    f.lng = gps.location.lng();
+
+    // wait for the both sentences with the same time
+    if (rmcFix.time == NO_FIX || rmcFix.time != ggaFix.time)
+        return; //sentences don't have matching time, or no fix => just wait for the other one
+
+    // both sentences have fix and the same time - check proximity of positions
+    if (fabs(rmcFix.lat - ggaFix.lat) <= MATCH_TOLERANCE_DEG
+            && fabs(rmcFix.lng - ggaFix.lng) <= MATCH_TOLERANCE_DEG) {
+        // positions are close enough - store verified data
+        verifiedTS = millis(); //nowTS of last successful fix
+        verifiedTime = DateTime(gps.date.year(), gps.date.month(), gps.date.day(), // date from this pair's RMC
+                gps.time.hour(), gps.time.minute(), gps.time.second());
+        verifiedLat = f.lat;
+        verifiedLng = f.lng;
+        verifiedHdop_x100 = gps.hdop.value(); //the latest GGA = this pair's
+        verifiedSats = gps.satellites.value();
+    }
+    else
+        Serial.println(F("\nGPS: RMC/GGA mismatch")); //everything is fine, but the positions don't match
+
+    // reset for future sentences
+    rmcFix.time = ggaFix.time = NO_FIX; //each pair once
+}
+
+
+// ===== gps functions =====
 
 // read waiting GPS data (see globals.h)
 // call this often to read all waiting GPS data and feed it to the NMEA parser
 void gpsPoll()
 {
     while (gpsSerial.available()) {
-        gps.encode(gpsSerial.read());
+        if (gps.encode(gpsSerial.read())) //gps.encode() returns true if a valid sentence was parsed
+            gpsRmcGgaMatch(); //run check procedure
     }
 }
 
@@ -115,10 +188,13 @@ int gpsUpdate(const DateTime& nowUtc)
     int8_t setTime = 0; //0=false, 1=set if necessary, 2=force
     bool setPosition = false;
 
-    // freshness of the GPS data, once per second here - display and gpsTest() run after it in the same pass
+    // freshness of the GPS data, once per second here - now used only for display and gpsTest()
     // (each TinyGPS++ age() is inlined: millis() call + 32-bit compare, ~35 B per use)
-    gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; // hdop + satellites (committed together from GGA)
-    gpsFixFresh = gps.location.age() < GPS_FRESH_MS; // location is committed only from sentences with a fix
+    gpsHdopFresh = gps.hdop.age() < GPS_FRESH_MS; //hdop + satellites (committed together from GGA)
+    gpsFixFresh = gps.location.age() < GPS_FRESH_MS; //location is committed only from sentences with a fix
+
+    // msec since last verified GPS fix. condition will fail every 49 days (millis() overflow)
+    unsigned long verifiedAge = verifiedTS ? nowTS - verifiedTS : ULONG_MAX; // see gpsRmcGgaMatch()
 
     /*Serial.print(F("hdopFresh="));
     Serial.print(gpsHdopFresh);
@@ -137,20 +213,22 @@ int gpsUpdate(const DateTime& nowUtc)
     Serial.println();*/
 
     // check for gps input validity
-    if (gpsHdopFresh) { // valid and fresh only - an old HDOP is not current
-        int32_t h = gps.hdop.value(); // hundredths
-        int sats = gps.satellites.value(); // committed from the same GGA as hdop -> fresh too
+    if (verifiedAge < GPS_FRESH_MS) { // HDOP of the verified fix only - the time and position stored come from it
+        int16_t h = verifiedHdop_x100; // hundredths
+        int sats = verifiedSats;
         if (h > 8000) {
             ; //useless value (> 80.00)
         }
-        else if (h < 10 || sats < 3 || sats > 30) {
+        else if (h < 10/*0.1=too good to be true*/
+                || sats < 3/*not enough for fix*/
+                || sats > 30/*too many to be true*/) {
             Serial.print(F("\nGPS: suspicious data: hdop="));
             Serial.print(h); // hundredths
             Serial.print(F(", sats="));
             Serial.println(sats);
         }
         else
-            hdop_x100 = h;
+            hdop_x100 = h; //verified hdop value from a fix
     }
 
     // decide what to do on signal quality
@@ -176,26 +254,28 @@ int gpsUpdate(const DateTime& nowUtc)
                 setPosition = true;
             }
         }
-        else if (hdop_x100 < 5000) { //quality is not good (< 50.00)
+        else { //quality is not good (< 80.00, worse values are dropped above)
 
-            if (nowUtc.year() == 2000/*probably RTC not set*/) {
-                // poor, but we have at least something. set RTC
+            if (nowUtc.year() == 2000/*probably RTC not set*/
+                    || datetimeSetTS == 0/*rtc was not set since restart*/
+                    || hoursSinceRtcResync >= 168/*long time since RTC resync*/) {
+                // poor, but the time of a verified fix is accurate anyway (HDOP matters for the position)
                 setTime = 1; //if necessary
             }
-            if (config.hdop_x100 < 0/*position not set*/) {
+            if (hdop_x100 < 5000/*< 50.00*/ && config.hdop_x100 < 0/*position not set*/) {
                 // poor, but we have at least something. set position
                 setPosition = true;
             }
         }
     }
 
-    // if wanna set, but not valid or too old (1000 msec)
-    // time also only with a fresh fix (date/time come from every RMC, even without a fix - from the module's own clock)
-    if (setTime && (gps.date.age() > 1000 || gps.time.age() > 1000 || !gpsFixFresh/*no fresh fix*/)) {
+    // if wanna set, but no verified fix (RMC==GGA) or too old (1000 msec)
+    // (date/time come from every RMC, even without a fix - from the module's own clock, the pair needs a fix)
+    if (setTime && verifiedAge > 1000) {
         Serial.println(F("\nGPS: no reliable time yet"));
         setTime = 0; //false
     }
-    if (setPosition && !gpsFixFresh) {
+    if (setPosition && verifiedAge >= GPS_FRESH_MS) {
         Serial.println(F("\nGPS: no reliable position yet"));
         setPosition = false;
     }
@@ -219,9 +299,7 @@ int gpsUpdate(const DateTime& nowUtc)
 
     // set new (updated) time in RTC module
     if (setTime) {
-        // construct gps time
-        DateTime gpsNow = DateTime(gps.date.year(), gps.date.month(), gps.date.day(),
-                gps.time.hour(), gps.time.minute(), gps.time.second());
+        DateTime gpsNow = verifiedTime;
 
         // nowUtc is from RTC
         long timediff = (gpsNow - nowUtc).totalseconds();
@@ -258,9 +336,9 @@ int gpsUpdate(const DateTime& nowUtc)
         Serial.print(F("=>"));
         Serial.println(hdop_x100);
 
-        config.latitude = gps.location.lat();
-        config.longitude = gps.location.lng();
-        config.hdop_x100 = hdop_x100;
+        config.latitude = verifiedLat;
+        config.longitude = verifiedLng;
+        config.hdop_x100 = hdop_x100; //verified hdop value from a fix
 
         positionSetTS = nowTS; //set flag
     }
