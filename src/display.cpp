@@ -490,7 +490,6 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
     lcdHome();
 
     bool countdown = switchExpectedSoon(nowUtc);
-    char buf[LCD_BUF_SIZE]; // for the empty lines
 
     if (subScreen == 0) {
         if (!countdown)
@@ -508,9 +507,9 @@ void diagnosticScreen(const DateTime& nowUtc, uint8_t subScreen)
         if (!lcdFullRedraw())
             return;
         labelValueLine(F("I2C timeouty"), i2cNumTimeouts);
-        labelValueLine(F("GPS chyby"), gps.failedChecksum()); // NMEA sentences with a wrong checksum
-        blankLine(buf); // empty line (placeholder for a future item)
-        lcdLine(buf);
+        // corrupted NMEA sentences: wrong checksum + passed it but RMC/GGA don't match (never both)
+        labelValueLine(F("GPS vadna data"), gps.failedChecksum() + gpsNumMismatches);
+        labelValueLine(F("GPS resety"), gpsNumResets); // GPS module resets (no valid sentence for 60 s)
     }
     else {
         if (!countdown)

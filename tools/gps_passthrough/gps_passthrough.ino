@@ -26,8 +26,13 @@
  * save would need the binary UBX-CFG-CFG command, which this tool doesn't send.
  *
  * Keys in the Serial Monitor (send with Enter):
- *   m = minimal output (RMC + GGA only)
- *   d = default output (all sentences on again)
+ *   s = sentences: toggle minimal (RMC + GGA only) / all (default)
+ *   c = cold start + HW reset (UBX-CFG-RST, the same command SolarTimer sends when no
+ *       valid sentence comes for 60 s; clears ephemeris etc., a fix takes >= 30 s)
+ *   r = hot start + HW reset (keeps ephemeris, fast fix) - to compare
+ *   h = help (list of keys)
+ * After a reset the module sends all sentences again (starts with $GPTXT); the fix is
+ * back when RMC shows 'A' instead of 'V'.
  * Every 10 s a line "# ... B/s" shows the data rate on the GPS line
  * (default ~500-600 B/s, minimal ~150 B/s; 9600 Bd = max ~960 B/s).
  *
@@ -47,6 +52,7 @@ SoftwareSerial ss(4/*RXpin*/, 3/*TXpin*/);
 const char * const unusedSentences[] = {"GSV", "GSA", "VTG", "GLL"};
 //const char * const unusedSentences[] = {};
 
+bool allSentences = !GPS_MINIMAL_AT_START; // current module output (the module's default = all)
 unsigned long bytesCount = 0;
 unsigned long statsTS = 0;
 
@@ -77,6 +83,7 @@ void sendNmea(const char *body)
 // rates per port: I2C(DDC), UART1, UART2, USB, SPI - the module talks on UART1
 void setUnusedSentences(bool on)
 {
+    allSentences = on;
     char body[40];
     for (const char *msg : unusedSentences) {
         snprintf(body, sizeof(body), "PUBX,40,%s,%d,%d,0,%d,0,0",
@@ -87,16 +94,41 @@ void setUnusedSentences(bool on)
 }
 
 
+// UBX-CFG-RST: resetMode 0x00 = HW reset (module watchdog), navBbrMask 0xFFFF cold / 0x0000 hot start
+// (NEO-6M_protocol.pdf ch. 31.19; the last 2 bytes = UBX checksum, precomputed)
+const uint8_t coldReset[] = {0xB5, 0x62, 0x06, 0x04, 0x04, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x0C, 0x5D};
+const uint8_t hotReset[]  = {0xB5, 0x62, 0x06, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0E, 0x64};
+
+void sendReset(const uint8_t *cmd, const __FlashStringHelper *name)
+{
+    ss.write(cmd, 12);
+    allSentences = true; // a reset brings back the default config
+    Serial.println();
+    Serial.print(F("# sent: "));
+    Serial.print(name);
+    Serial.println(F(" start + HW reset"));
+    Serial.println();
+}
+
+
+void printHelp()
+{
+    Serial.println();
+    Serial.println(F("=== GPS passthrough ==="));
+    Serial.println(F("keys:"));
+    Serial.println(F("'s' = sentences: minimal (RMC+GGA) / all"));
+    Serial.println(F("'c' = cold start + HW reset"));
+    Serial.println(F("'r' = hot start + HW reset"));
+    Serial.println(F("'h' = help (this list)"));
+    Serial.println();
+}
+
+
 void setup()
 {
     Serial.begin(115200);
     ss.begin(9600);
-    Serial.println();
-    Serial.println(F("=== GPS passthrough ==="));
-    Serial.println(F("keys:"));
-    Serial.println(F("'m' = minimal (RMC+GGA)"));
-    Serial.println(F("'d' = default (all sentences on)"));
-    Serial.println();
+    printHelp();
 
 #if GPS_MINIMAL_AT_START
     delay(1000); // let the GPS module boot after power-up
@@ -117,10 +149,14 @@ void loop()
     // keys from the Serial Monitor
     if (Serial.available()) {
         char c = Serial.read();
-        if (c == 'm')
-            setUnusedSentences(false);
-        else if (c == 'd')
-            setUnusedSentences(true);
+        if (c == 's')
+            setUnusedSentences(!allSentences);
+        else if (c == 'c')
+            sendReset(coldReset, F("cold"));
+        else if (c == 'r')
+            sendReset(hotReset, F("hot"));
+        else if (c == 'h')
+            printHelp();
     }
 
     // data rate every 10 s

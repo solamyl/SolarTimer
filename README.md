@@ -46,7 +46,9 @@ Small test sketches in [tools/](tools/), each a separate PlatformIO project (sam
 same wiring). Upload the tool, use it with the serial monitor at 115200 Bd, then upload SolarTimer again:
 `pio run -d tools/<name> -t upload` and `pio device monitor -d tools/<name>`.
 * [gps_passthrough](tools/gps_passthrough/) — copies the raw NMEA sentences from the GPS to the serial monitor;
-  at start temporarily turns off the sentences SolarTimer doesn't use (keys `m` / `d`), shows the data rate in B/s.
+  at start temporarily turns off the sentences SolarTimer doesn't use (key `s` toggles minimal / all), shows the data rate in B/s;
+  `c` / `r` = cold / hot start + HW reset of the module (to test the GPS reset and how fast a fix comes back),
+  `h` = help.
 * [eeprom_config](tools/eeprom_config/) — shows the config and the persistent statistics stored in the EEPROM
   (struct member names with the stored values, converted value in parentheses, CRC) and changes them for testing.
   Config: `r` = read, `x` = invalidate (wrong CRC → SolarTimer resets the config to defaults at the next start),
@@ -125,7 +127,7 @@ Screens in the order of SEL (the code is the internal number in `screenSequence`
 | 0x11 | home, switch delay (only with `FEATURE_SWITCH_DELAY`) | as 0x10, line 2 `zpozdeni 30 sec`, **+ / −** by 10 s (0–990 s), see [Switch delay](#switch-delay) |
 | 0x20 | GPS | `GPS 98%  7 satelitu` = signal quality and satellites · `gps:` current position · `mem:` stored position · `rtc sync pred 5 min` = last clock setting from GPS |
 | 0x30 | diagnostics – tests | `GPS pozice/cas` · `RTC hodinky` · `EEPROM config` · `RTC baterie` — each `OK` / `FAIL` |
-| 0x31 | diagnostics – since restart | `reset pred` = time since the last start · `I2C timeouty` · `GPS chyby` |
+| 0x31 | diagnostics – since restart | `reset pred` = time since the last start · `I2C timeouty` · `GPS vadna data` · `GPS resety` |
 | 0x32 | diagnostics – totals | `beh celkem` = total running time · `studene starty` · `teple starty` · `resety od zap.` |
 | 0x40 | info | version, build date, contact |
 
@@ -142,8 +144,11 @@ Screens in the order of SEL (the code is the internal number in `screenSequence`
 **Counters (0x31, 0x32):**
 - `I2C timeouty` — stuck I²C transfers since the start (each one ended after 25 ms, the bus was cleared and the
   display re-initialized); should be 0, more means interference, see [I2C robustness](#3-i2c-robustness).
-- `GPS chyby` — NMEA sentences with a wrong checksum since the start (a few are normal, a fast growing number =
-  a wiring or interference problem).
+- `GPS vadna data` — corrupted NMEA sentences since the start: a wrong checksum, or it passed but RMC and GGA of the
+  same second don't match (each sentence counted once, never both). A few are normal, a fast growing number =
+  a wiring or interference problem.
+- `GPS resety` — GPS module resets since the start (done when no valid sentence came for 60 s); should be 0, more
+  means a hung module or a broken GPS line (if it keeps growing, check the wiring, then power-cycle the device).
 - `beh celkem` — total running time over all starts (saved once an hour, a power cut loses max. the last hour).
 - `studene starty` — starts after a power-up (power cut); `teple starty` — starts without a power cut (watchdog,
   reset procedure, reset button, program upload); all starts = the sum of both. `resety od zap.` — warm starts
@@ -618,6 +623,9 @@ switch delay off, one number formatter, sun event calculation) are in [Implement
 - [x] **Buttons +/−**: mirrored blocks in `buttons.cpp` `handleButtons()` → read SEL/+/− once, shared
       backlight/refresh, `clampAdd(v, plus - minus, lo, hi)`. Done 2026-12-29 as a cleanup: only −12 B flash
       (est. 150–250 B not confirmed — LTO had already merged most of the duplication).
+- [x] GPS reception stats (`gpsUpdate()`): each TinyGPS++ counter read once — store the new period's start offset
+      first, compute the finished period from it. −98 B flash (2026-12-30): the compiler re-read `gps.*` after each
+      store to the `unsigned long` stats arrays (same type → they might alias).
 - [ ] Small helpers (est. 80–150 B): `factoryReset()` (RTC + config reset sequence in `main.cpp` and
       `buttons.cpp` — the RTC part is shared as `rtcReset()` since 2026-12-29), `commitConfig()`
       (`updateCrc(); saveData();`), `rtcDateValid()` (same check in `rtcCurrentTime()` and `rtcTest()`, both in `rtc.cpp`).
@@ -703,7 +711,8 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
         NMEA standard): lat and lon must agree within **0.001°** (~111 m N–S, ~72 m E–W at 50° N). A tolerance, not
         an exact match: identical positions in both sentences are not guaranteed either (another module may compute
         them differently); a spliced sentence that passed the checksum is off by degrees, and a single wrong char
-        never passes the XOR checksum. Mismatch → `GPS: RMC/GGA mismatch` on Serial, the pair is dropped.
+        never passes the XOR checksum. Mismatch → `GPS: RMC/GGA mismatch` on Serial, the pair is dropped,
+        counted in `gpsNumMismatches` (added to `GPS vadna data` on screen 0x31; 2026-12-30, +42 B flash, +2 B RAM).
       - A match stores the verified time (date from the RMC of the pair), position, HDOP and satellites (from the GGA of
         the pair — it decides about storing and is stored with the position, an unverified low HDOP would block all
         later updates); `gpsUpdate()` uses only these
@@ -712,7 +721,7 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
       - Float compare (`gps.location.lat()`, float precision ~4e-6° is enough): the float code is already in.
         Integer variants measured more (before storing the verified values: 1e-6° units +678 B, `RawDegrees`
         compare without division +728 B, float +394 B).
-- [x] **Fewer dropped characters:** done — `GPS chyby` on the diagnostic screen stays at almost 0 (2026-12-29).
+- [x] **Fewer dropped characters:** done — `GPS vadna data` on the diagnostic screen stays at almost 0 (2026-12-29).
       - Done (2026-12-26, +26 B flash): `gpsPoll()` (`gps.cpp`, was `pollGps()` in `main.cpp`) drains `gpsSerial` also inside long operations —
         after every LCD char in `lcdLine()` (`display()` takes up to ~300 ms: each char = 6 separate I²C
         transfers in the LCD library, ~3.5 ms; one row ~75 ms is already more than the 64 B buffer lasts, so
@@ -731,11 +740,11 @@ until an even better HDOP arrives (possibly forever) → switch times computed f
         Check on the device: `GPS: RMC+GGA only` on Serial at start; the data rate drops ~4× (`charsProcessed` per
         10 s, counted in `gps.cpp`) — and `display()` should no longer stretch to ~300 ms (less SoftwareSerial interrupt time);
       - a bigger SoftwareSerial buffer (`-D _SS_MAX_RX_BUFF=128`) would help too, but costs 64 B RAM (RAM is tight) —
-        not needed, see `GPS chyby` above.
+        not needed, see `GPS vadna data` above.
 - Done (2026-12-26): [fresh GPS data only](#gps-data-freshness) — dashes on the GPS screen without a fresh fix.
 - [x] Optional diagnostics: show `failedChecksum` / `passedChecksum` per 10 s (already counted in `gps.cpp`)
       on the diagnostic screen — shows how often sentences get corrupted and whether the fixes help.
-      Done 2026-12-28 as `GPS chyby` (screen 0x31) = `gps.failedChecksum()` since the start (total, not per 10 s).
+      Done 2026-12-28 as `GPS chyby` (renamed to `GPS vadna data` 2026-12-30, screen 0x31) = `gps.failedChecksum()` since the start (total, not per 10 s).
 
 #### 4a. Clock resync from GPS
 Observed in the past: the display showed "serizeni pred 40 dni" (last RTC resync 40 days ago), although the RTC
@@ -788,17 +797,22 @@ After any reset the module returns to its default config (all NMEA sentences) �
 Limit: works only while the module still processes commands on its UART — a completely frozen module needs a power
 cycle (RESET_N pin is not available on the usual GY-NEO6MV2 boards; possible HW option: switch the GPS supply from
 an Arduino pin with a P-MOSFET).
-- [ ] **GPS watchdog:** if **no sentence passed the checksum for 60 s**, send "hot start + HW reset", after ~1 s
-      send the `$PUBX,40` config again. Normally ≥ 2 valid sentences per second arrive even without a fix (the module
-      sends sentences with empty fields), and it starts sending < 1 s after a reset → 60 s is a safe margin.
-      Use `gps.passedChecksum()` — already sampled per 10 s in `gpsUpdate()` → 6 periods in a row with no increase.
-      Back-off: next reset not sooner than 5 min; after 3 resets without success try "cold start + HW reset";
-      if it still sends nothing, it's frozen or a wiring problem → show GPS FAIL, only a power cycle helps.
+- [x] **GPS watchdog:** done 2026-12-30 (+170 B flash, +1 B RAM; not tested on the board yet): `gpsReset()`
+      (`gps.cpp`) when **no sentence passed the checksum for 60 s** — `passedChecksum` is already sampled per 10 s
+      in `gpsUpdate()` → 6 periods in a row with no increase. Normally ≥ 2 valid sentences per second arrive even
+      without a fix (sentences with empty fields), so it fires only for a hung / disconnected module.
+      Sends **"cold start + HW reset"** (the hardest one — only one kind, kept small; clears the module's stored
+      data, so the first fix takes ≥ 30 s, the RTC keeps the time meanwhile), `delay(1000)`, then
+      `gpsMinimalSentences()` again (blocks ~1.2 s in total, watchdog 8 s). Serial: `GPS: module reset`.
+      Repeats every ~60 s while nothing valid arrives — harmless; a frozen module or a wiring problem shows GPS FAIL,
+      only a power cycle helps. Not done (code size for a rarely used feature): back-off, hot → cold escalation.
 - [ ] Optional, gentler: valid sentences arrive but **no fix for a long time** (RMC status `V`, e.g. > 30 min)
       although there was a fix before → "warm start + HW reset", at most once per few hours (a cold/warm
       acquisition in a metal box can take minutes; no fix may also just be bad reception — not a module fault).
-- [ ] Count GPS resets (RAM counter since start) and show them on the diagnostic screen.
-- [ ] Add reset keys to `tools/gps_passthrough` (hot / cold start) to see how fast the module gets a fix again.
+- [x] Count GPS resets: `gpsNumResets` (RAM, since the start), `GPS resety` on screen 0x31 (the free 4th line).
+      Done 2026-12-30: +74 B flash, +2 B RAM.
+- [x] Add reset keys to `tools/gps_passthrough` (hot / cold start) to see how fast the module gets a fix again.
+      Done 2026-12-30: `c` = cold (the same command as SolarTimer), `r` = hot.
 
 ### 5. Watchdog & diagnostics
 - [x] Watchdog during run: `wdt_enable(WDTO_8S)` in `setup()`, `wdt_reset()` in `loop()`

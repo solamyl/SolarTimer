@@ -141,6 +141,11 @@ extern unsigned long datetimeSetTS; // last time of setting clocks
 extern bool gpsHdopFresh; // fresh GGA data (hdop + satellites) - updated by gpsUpdate() every second (GPS_FRESH_MS)
 extern bool gpsFixFresh;  // fresh location = GPS has a fix now - updated by gpsUpdate() every second
 
+// number of GPS module resets since last restart (diagnostic screen)
+extern uint16_t gpsNumResets;
+// number of RMC/GGA mismatches since last restart (diagnostic screen)
+extern uint16_t gpsNumMismatches;
+
 // read all characters waiting in the GPS serial buffer and feed them to the NMEA parser
 // call it during long operations too (LCD redraw ~300 ms, sun calculation): the SoftwareSerial RX buffer
 // (64 B) is full in ~67 ms at 9600 Bd, the rest of the NMEA data would be lost (checksum errors)

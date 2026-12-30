@@ -21,14 +21,21 @@
 #include "globals.h"
 
 
-unsigned long datetimeSetTS = 0; // last time of setting clocks
+unsigned long datetimeSetTS = 0; // last time of setting RTC clocks
 static unsigned long positionSetTS = 0; // last time of setting gps position
 bool gpsHdopFresh = false; // fresh GGA data (hdop + satellites), set by gpsUpdate() every second
 bool gpsFixFresh = false;  // fresh location = GPS has a fix now, set by gpsUpdate() every second
 
-// stats of processed data, accumulate in periods of 10s
+// number of GPS module resets since last restart (diagnostic screen)
+uint16_t gpsNumResets = 0;
+// number of RMC/GGA mismatches since last restart (added to "GPS vadna data" on the diagnostic screen)
+uint16_t gpsNumMismatches = 0;
+
+// stats of "gps serial line" processed data, accumulate in periods of 10s
 // stats period: 0:((millis()/10000ul)%2)==0, 1:((millis()/10000ul)%2)==1, -1:uninitialized
+// index to following stats buckets (0 or 1)
 static int8_t statsPeriod = -1;
+// stats buckets
 static unsigned long charsProcessed[2] = {0, 0};
 //unsigned long sentencesWithFix[2] = {0, 0};
 static unsigned long failedChecksum[2] = {0, 0};
@@ -98,8 +105,11 @@ static void gpsRmcGgaMatch()
         verifiedHdop_x100 = gps.hdop.value(); //the latest GGA = this pair's
         verifiedSats = gps.satellites.value();
     }
-    else
+    else {
         Serial.println(F("\nGPS: RMC/GGA mismatch")); //everything is fine, but the positions don't match
+        if (gpsNumMismatches < 0xFFFF)
+            ++gpsNumMismatches;
+    }
 
     // reset for future sentences
     rmcFix.time = ggaFix.time = NO_FIX; //each pair once
@@ -146,6 +156,28 @@ void gpsMinimalSentences()
 }
 
 
+// GPS module reset when no valid sentence arrives (hung module), see README "4b"
+// UBX-CFG-RST cold start + HW reset (the hardest one: clears all stored data, a fix takes >= 30 s),
+// then the module sends all sentences again
+static void gpsReset()
+{
+    // reset command to gps module
+    static const uint8_t cmd[] PROGMEM = {0xB5, 0x62, 0x06, 0x04, 0x04, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x0C, 0x5D};
+    
+    Serial.println(F("\nGPS: module reset"));
+    for (uint8_t i = 0; i < sizeof(cmd); ++i)
+        gpsSerial.write(pgm_read_byte(cmd + i));
+
+    Serial.println(F("Blocking wait for 1s"));
+    delay(1000); // let the module restart (incoming chars don't matter now)
+
+    if (gpsNumResets < 0xFFFF)
+        ++gpsNumResets;
+
+    gpsMinimalSentences(); // no more waiting in this function (millis() > 1000), ~0.2 s
+}
+
+
 // once per second: reception stats, fresh flags, resync of the RTC time and the stored position
 // returns: 0=OK, -1=err no gps signal, +1=sync not necessary, +2=not good conditions for resync
 int gpsUpdate(const DateTime& nowUtc)
@@ -154,22 +186,23 @@ int gpsUpdate(const DateTime& nowUtc)
     unsigned int hoursSinceRtcResync = (nowTS - datetimeSetTS) / (3600ul * 1000ul);
 
     // update stats of processed data
+    // sp=pointer to actually displayed, otherSp=gathered data for next period
     int8_t sp = (nowTS / 10000ul) % 2;
     if (sp != statsPeriod) {
-        // sp would be a new "production" period, otherSp is initialized for gathering data
+        // sp points to the "new production" period, otherSp is initialized for gathering data
+        // gps library counters report cumulative values since the module start
         int8_t otherSp = (sp + 1) % 2;
 
-        // finish new period stats
-        charsProcessed[sp] = gps.charsProcessed() - charsProcessed[sp];
-        //sentencesWithFix[sp] = gps.sentencesWithFix() - sentencesWithFix[sp];
-        failedChecksum[sp] = gps.failedChecksum() - failedChecksum[sp];
-        passedChecksum[sp] = gps.passedChecksum() - passedChecksum[sp];
-
-        // store init-counts in the other period
+        // store counter's "start offset" to the new period,
+        // then finish currently used period stats (diff from its start offset)
         charsProcessed[otherSp] = gps.charsProcessed();
+        charsProcessed[sp] = charsProcessed[otherSp] - charsProcessed[sp];
         //sentencesWithFix[otherSp] = gps.sentencesWithFix();
+        //sentencesWithFix[sp] = sentencesWithFix[otherSp] - sentencesWithFix[sp];
         failedChecksum[otherSp] = gps.failedChecksum();
+        failedChecksum[sp] = failedChecksum[otherSp] - failedChecksum[sp];
         passedChecksum[otherSp] = gps.passedChecksum();
+        passedChecksum[sp] = passedChecksum[otherSp] - passedChecksum[sp];
 
         /*/Serial.print(F("charsProcessed="));
         Serial.println(charsProcessed[sp]);
@@ -180,7 +213,16 @@ int gpsUpdate(const DateTime& nowUtc)
         Serial.print(F("passedChecksum="));
         Serial.println(passedChecksum[sp]);*/
 
-        // switch active periods
+        // 6 periods (60 s) in a row without a valid sentence -> reset the module
+        static uint8_t silentPeriods = 0;
+        // reset counter if there is a valid sentence in this period, otherwise increment
+        silentPeriods = passedChecksum[sp] ? 0 : silentPeriods + 1;
+        if (silentPeriods >= 6) { //if one minute of silence
+            silentPeriods = 0;
+            gpsReset();
+        }
+
+        // switch active period
         statsPeriod = sp;
     }
 
